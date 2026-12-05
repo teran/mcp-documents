@@ -26,20 +26,20 @@ ocr-native = ["dep:tesseract-rs"]
 [dependencies]
 # MCP framework. Default features include `server`; `transport-io` enables the
 # stdio transport (`rmcp::transport::stdio`).
-rmcp = { version = "3.1.4", features = ["server", "transport-io"] }
+rmcp = { version = "3.12.0", features = ["server", "transport-io"] }
 # Document -> Markdown engine (PDF via pdf-inspector internally).
-anydoc = "0.2.4"
+anydoc = "0.2.5"
 # Pure-Rust PDF page -> image rasterizer (no native deps).
 pdf-render = "1.0.0-beta.18"
 # Per-page PDF text extraction + per-page classification (real TextBased/
 # Scanned/ImageBased/Mixed + page ranges). Used directly for the PDF path.
-pdf-inspector = "1.17.0"
+pdf-inspector = "1.27.1"
 # Streaming CSV parsing (memory < file size) for the dedicated CSV adapter.
 csv = "1.4"
 # Reading .xls/.xlsx workbooks (sheet listing + sheet/row extraction).
-# 0.38.0 fixes RUSTSEC-2026-0436 (panic + unbounded allocation in the CFB/OLE2
+# 0.39.0 fixes RUSTSEC-2026-0628 (panic + unbounded allocation in the CFB/OLE2
 # parser); also adds worksheet_style()/workbook_properties() (additive).
-calamine = "0.38.0"
+calamine = "0.39.0"
 # Reading PPTX slide parts (OOXML zip members) for slide count + ranges.
 # Version 9 is required to stay clear of RUSTSEC-2026-0367/0368/0369 (the
 # vulnerable SUID/symlink extraction bugs in the `zip` < 9 extraction API).
@@ -69,7 +69,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 # OCR (vendored Tesseract+Leptonica). Optional — only built with `ocr-native`.
-tesseract-rs = { version = "0.4.0", features = ["embed-tessdata"], optional = true }
+tesseract-rs = { version = "0.4.2", features = ["embed-tessdata"], optional = true }
 
 [dev-dependencies]
 tokio-test = "0.4"
