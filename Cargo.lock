@@ -1170,12 +1170,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glob"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3262,15 +3256,14 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "tesseract-rs"
-version = "0.4.3"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b94f731dd8fee5c60c4bfc37ca953bcc9c56d383dfd4edbf5b51ede4a873db05"
+checksum = "d374fe6a908ee8c66826a3f4ac3d43b6ba47f9c8711e9a79cf6be5c295d92d95"
 dependencies = [
  "cc",
  "cmake",
- "glob",
- "libc",
  "reqwest",
+ "sha2",
  "thiserror",
  "zip",
 ]
