@@ -72,7 +72,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 # OCR (vendored Tesseract+Leptonica). Optional — only built with `ocr-native`.
-tesseract-rs = { version = "0.4.2", features = ["embed-tessdata"], optional = true }
+tesseract-rs = { version = "0.6.0", features = ["embed-tessdata"], optional = true }
 
 [dev-dependencies]
 tokio-test = "0.4"
