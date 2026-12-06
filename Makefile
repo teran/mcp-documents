@@ -39,7 +39,7 @@ prepare-tessdata:
 		f="$(TESSDATA_DIR)/$$lang.traineddata"; \
 		if [ ! -f "$$f" ]; then \
 			echo "==> downloading $$lang.traineddata -> $$f"; \
-			curl -fL -o "$$f" "$(TESSDATA_MIRROR)/$$lang.traineddata"; \
+			curl -fL --retry 3 --retry-all-errors --retry-delay 2 -o "$$f" "$(TESSDATA_MIRROR)/$$lang.traineddata"; \
 		else \
 			echo "==> $$lang.traineddata already present"; \
 		fi; \

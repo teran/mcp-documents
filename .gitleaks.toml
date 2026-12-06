@@ -1,0 +1,24 @@
+# gitleaks configuration.
+#
+# gitleaks scans the FULL git history (see .github/workflows/ci.yml, C03/N28),
+# so findings can point at historical commits that no longer exist in the
+# working tree. This allowlist documents each entry explicitly (S05: fixed or
+# documented, never blanket-suppressed).
+
+title = "mcp-documents gitleaks config"
+
+[extend]
+useDefault = true
+
+# The `redacted_args_never_logs_bytes_content` unit test in
+# src/interface/server.rs constructs a fixture of `base64("hello world")` to
+# assert that the redacted_args helper never logs byte content. Earlier
+# revisions (before the variable was renamed to `payload`) named this fixture
+# `secret`, so the base64 string `aGVsbG8gd29ybGQ=` appears in historical
+# commits and trips the `generic-api-key` rule. It is a test fixture, not a
+# credential — the current source no longer names it `secret`. The single
+# historical value is allowed explicitly so the history scan passes without
+# suppressing real findings.
+[allowlist]
+description = "Test fixture: base64 of 'hello world' in redacted_args_never_logs_bytes_content (not a real secret)"
+regexes = ['''aGVsbG8gd29ybGQ=''']

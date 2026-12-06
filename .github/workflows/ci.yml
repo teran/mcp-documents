@@ -137,7 +137,8 @@ jobs:
         # or unexpectedly-changed model fails the build.
         run: |
           mkdir -p "$HOME/.tesseract-rs/tessdata"
-          curl -fL -o "$HOME/.tesseract-rs/tessdata/rus.traineddata" \
+          curl -fL --retry 3 --retry-all-errors --retry-delay 2 \
+            -o "$HOME/.tesseract-rs/tessdata/rus.traineddata" \
             "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_best@main/rus.traineddata"
           echo "b617eb6830ffabaaa795dd87ea7fd251adfe9cf0efe05eb9a2e8128b7728d6b6  $HOME/.tesseract-rs/tessdata/rus.traineddata" | sha256sum -c -
       - name: cargo build --release --features ocr-native
