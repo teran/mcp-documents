@@ -597,14 +597,20 @@ cargo llvm-cov --features ocr-native --fail-under-lines 85   # ocr-native gate
 
 A minimal CI pipeline runs on every PR/merge to the default branch. The **full OCR binary is built in a Docker multi-stage build** (builder pre-provisions `rus.traineddata` + sets `TESSERACT_EMBED_LANGUAGES=eng,rus` + `--features ocr-native`); the runtime and the coverage gate need **no system Tesseract**. The builder needs a C++ compiler + CMake + internet (to compile/download vendored Tesseract/Leptonica + tessdata) — CI does **not** install tesseract at runtime.
 
-1. `cargo fmt --check`
-2. `cargo clippy --all-targets -- -D warnings`
-3. `cargo test`
-4. `cargo llvm-cov --fail-under-lines 95`   (default build)
+The pipeline **binds to the Makefile build-system interface (R07)** — jobs call `make <target>` rather than raw cargo commands — and runs:
+
+1. `make fmt-check` — formatting (rustfmt, `--check`).
+2. `make lint` — `cargo clippy --all-targets -- -D warnings`.
+3. `make test` — default-build tests (MSRV 1.89 + latest stable matrix); `make build-release` compiles release mode.
+4. `make coverage` — line coverage **≥ 95% on the default build** (C01).
+5. `make mutation` — **`cargo-mutants` as a hard gate** (C02/N15).
+6. `make audit` (`cargo audit`) and `make deny` (`cargo deny check`) — dependency/SAST (S05).
+7. **gitleaks** — a dedicated secret-scan job over the repository's **current state on every PR** (C03/N28); findings are fixed, not suppressed.
+8. **Docker `ocr-native` build** — compiles vendored Tesseract/Leptonica, embeds eng+rus tessdata, and enforces the ≥ 85% coverage gate.
 
 The **line-coverage gate is ≥ 95% on the default (pure-Rust) build** and **≥ 85% on the Docker/CI `ocr-native` build**, both on a bare runner (no runtime OCR packages). Measured on the default build: **~97%** (comfortably ≥ 95%); the `ocr-native` build sits **~91%** (≥ 85%). (The vendored C++ build is slow on first compile — cache the compiled libraries / Docker builder layers between runs.)
 
-Artifacts: coverage report; fail the build if the default-build 95% / `ocr-native` 85% line gate is not met.
+Artifacts: coverage report; fail the build if the default-build 95% / `ocr-native` 85% line gate, the mutation gate, or the secret-scan gate is not met.
 
 ## 13. Dependencies
 

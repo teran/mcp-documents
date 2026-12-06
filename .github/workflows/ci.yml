@@ -8,14 +8,17 @@
 # The project's MSRV is `1.89` (see Cargo.toml `rust-version`, edition 2024), so
 # the `test` job runs a matrix of MSRV + latest stable.
 #
-# Commands mirror AGENTS.md / Makefile:
-#   fmt        -> cargo fmt --check
-#   clippy     -> cargo clippy --all-targets -- -D warnings
-#   test       -> cargo test (+ cargo build --release)
+# The pipeline binds to the Makefile build-system interface (R07): jobs call
+# `make <target>` rather than raw cargo commands:
+#   fmt-check  -> cargo fmt --check
+#   lint       -> cargo clippy --all-targets -- -D warnings
+#   test       -> cargo test (+ build-release)
 #   coverage   -> cargo llvm-cov --fail-under-lines 95        (default build)
-#   ocr-native -> build + test + llvm-cov with --features ocr-native
+#   mutation   -> cargo mutants (cargo-mutants) — hard gate (C02)
 #   audit      -> cargo audit
 #   deny       -> cargo deny check
+# gitleaks is a dedicated secret-scan job over the current state (C03/N28).
+# The ocr-native job builds/tests/measures coverage with --features ocr-native.
 #
 # The line-coverage gate is >=95% on the default build and >=85% on the
 # `ocr-native` build (coverage and ocr-native jobs).
@@ -42,8 +45,8 @@ jobs:
         with:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: cargo fmt --check
-        run: cargo fmt --check
+      - name: make fmt-check
+        run: make fmt-check
 
   clippy:
     name: clippy
@@ -54,8 +57,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: cargo clippy --all-targets -- -D warnings
-        run: cargo clippy --all-targets -- -D warnings
+      - name: make lint
+        run: make lint
 
   test:
     name: test (${{ matrix.toolchain }})
@@ -71,10 +74,10 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
       - uses: Swatinem/rust-cache@v2
-      - name: cargo test
-        run: cargo test
-      - name: cargo build --release
-        run: cargo build --release
+      - name: make test
+        run: make test
+      - name: make build-release
+        run: make build-release
 
   coverage:
     name: coverage (default build)
@@ -87,8 +90,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
-      - name: cargo llvm-cov --fail-under-lines 95
-        run: cargo llvm-cov --fail-under-lines 95
+      - name: make coverage
+        run: make coverage
+
+  mutation:
+    # Mutation testing hard gate (C02): a surviving mutant that the test suite
+    # does not kill is a coverage-quality signal and fails the build.
+    name: mutation (cargo-mutants)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-mutants
+        run: cargo install cargo-mutants --locked
+      - name: make mutation
+        run: make mutation
 
   ocr-native:
     # The full OCR build. Compiles vendored Tesseract + Leptonica (needs a C++
@@ -139,8 +156,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
-      - name: cargo audit
-        run: cargo audit
+      - name: make audit
+        run: make audit
 
   deny:
     name: deny (cargo-deny)
@@ -151,8 +168,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-deny
         uses: taiki-e/install-action@cargo-deny
-      - name: cargo deny check
-        run: cargo deny check
+      - name: make deny
+        run: make deny
+
+  gitleaks:
+    # Secret scan over the repository's current state on every PR — a dedicated
+    # hard-gate job (C03/N28). We scan the current working tree (not full git
+    # history); findings are FIXED, not suppressed (S05). CI-only: gitleaks
+    # never runs at runtime.
+    name: gitleaks (secret scan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run gitleaks (current state)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   docker-build:
     # Build the self-contained OCR image on every commit (PR + master) WITHOUT

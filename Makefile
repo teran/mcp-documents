@@ -28,7 +28,7 @@ endif
 TESSDATA_MIRROR := https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_best@main
 TESSDATA_LANGS  := eng rus
 
-.PHONY: build build-local prepare-tessdata test coverage fmt lint check-ocr check
+.PHONY: build build-local prepare-tessdata test coverage fmt fmt-check lint check-ocr check mutation audit deny build-release
 
 ## Ensure eng.traineddata + rus.traineddata exist in the tesseract-rs cache dir
 ## (download them from a mirror if missing). Required before any `ocr-native`
@@ -72,6 +72,28 @@ fmt:
 ## Lint with warnings denied.
 lint:
 	$(CLIPPY) --all-targets -- -D warnings
+
+## Format check (CI) — fails if the tree is not formatted.
+fmt-check:
+	$(RUSTFMT) --check
+
+## Mutation testing hard gate (cargo-mutants). Requires `cargo install
+## cargo-mutants`. A mutant that survives the test suite must be killed or
+## fixed — survivors are a coverage-quality signal (C02).
+mutation:
+	$(CARGO) mutants
+
+## Dependency security audit (RustSec advisory DB).
+audit:
+	$(CARGO) audit
+
+## License + advisory + ban policy check.
+deny:
+	$(CARGO) deny check
+
+## Release build (default features) — compile-check that release mode builds.
+build-release:
+	$(CARGO) build --release
 
 ## Compile-check the OCR feature (still needs C++/CMake + rus.traineddata).
 check-ocr:
