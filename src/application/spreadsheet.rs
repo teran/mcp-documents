@@ -199,4 +199,24 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ExtractionError::ResourceLimit(_)));
     }
+
+    #[test]
+    fn extract_markdown_char_cap_boundary_passes() {
+        // Exactly at the cap (`==`) must pass; only strictly-over is rejected.
+        // Kills the `> -> >=` mutant on the MAX_RETURN_CHARS check.
+        let u = SpreadsheetUseCase::new_with_max_chars(
+            Arc::new(FakeClassifier {
+                kind: DocumentKind::Xlsx,
+            }),
+            Arc::new(FakeReader {
+                info: SpreadsheetInfo { sheets: vec![] },
+                markdown: "abcd".into(), // 4 chars == cap
+            }),
+            4,
+        );
+        let out = u
+            .extract_markdown(&Source::Bytes(vec![1]), DocumentKind::Xlsx, None, None)
+            .unwrap();
+        assert_eq!(out.markdown, "abcd");
+    }
 }

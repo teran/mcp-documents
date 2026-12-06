@@ -216,4 +216,25 @@ mod tests {
             ExtractionError::Malformed(_)
         ));
     }
+
+    #[test]
+    fn map_calamine_msg_preserves_message() {
+        // Deleting the `Msg` arm would fall through to the generic Malformed
+        // message; asserting the exact text kills that mutant.
+        let err = map_calamine_error(calamine::Error::Msg("boom"));
+        assert_eq!(err.to_string(), "malformed document: spreadsheet: boom");
+    }
+
+    #[test]
+    fn map_zip_arms_preserve_specific_messages() {
+        // Deleting either arm falls through to the generic OOXML Malformed
+        // message; asserting exact text kills those mutants.
+        let err = map_zip_error(zip::result::ZipError::InvalidArchive("x".into()));
+        assert_eq!(err.to_string(), "malformed document: invalid OOXML archive");
+        let err = map_zip_error(zip::result::ZipError::UnsupportedArchive("x"));
+        assert_eq!(
+            err.to_string(),
+            "malformed document: unsupported OOXML archive"
+        );
+    }
 }

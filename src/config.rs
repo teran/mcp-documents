@@ -253,6 +253,15 @@ mod tests {
     }
 
     #[test]
+    fn default_constants_have_expected_values() {
+        // Literal-value assertions (independent of the constants) so a mutated
+        // constant (e.g. `*` -> `+`) cannot hide behind a self-referential
+        // `max_input_bytes() == DEFAULT_MAX_INPUT_BYTES` check.
+        assert_eq!(DEFAULT_MAX_INPUT_BYTES, 262_144_000); // 250 MiB
+        assert_eq!(DEFAULT_MAX_DECOMPRESSED_BYTES, 268_435_456); // 256 MiB
+    }
+
+    #[test]
     fn expand_tilde_handles_home_and_other() {
         let _g = lock();
         // Pin a known home so the `~`/`~/` branches run regardless of the

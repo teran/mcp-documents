@@ -2338,6 +2338,17 @@ mod coverage_tests {
     }
 
     #[test]
+    fn to_range_handles_all_bound_combinations() {
+        // Kills the `to_range -> None` and `from.is_none() && to.is_none() ->
+        // ||` mutants: only both-None yields None; any single bound yields a
+        // range with the other defaulted.
+        assert_eq!(to_range(None, None), None);
+        assert_eq!(to_range(Some(1), Some(3)), Some(1..3));
+        assert_eq!(to_range(Some(1), None), Some(1..usize::MAX));
+        assert_eq!(to_range(None, Some(3)), Some(0..3));
+    }
+
+    #[test]
     fn coverage_fake_ports_are_exercised() {
         // Cover the remaining fake port bodies in this module.
         let bmp = PageBitmap::new(1, 1, 1, vec![0]).unwrap();

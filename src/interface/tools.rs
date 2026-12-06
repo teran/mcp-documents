@@ -237,4 +237,22 @@ mod tests {
         let err = source_from_params("/definitely/missing/x.pdf", None).unwrap_err();
         assert!(matches!(err, ExtractionError::Io(_)));
     }
+
+    #[test]
+    fn source_from_params_exact_limit_passes() {
+        use base64::Engine as _;
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // A payload that decodes to exactly MAX_INPUT_BYTES must pass the
+        // pre-decode estimate `(len/4)*3 > max` (9 > 9 is false). Kills the
+        // `>` -> `>=` / `==` mutants on the base64 size estimate.
+        let payload = vec![7u8; 9]; // 9 bytes, multiple of 3
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&payload);
+        unsafe { std::env::set_var("MAX_INPUT_BYTES", "9") };
+        let s = source_from_params("/tmp/x.pdf", Some(&b64)).unwrap();
+        unsafe { std::env::remove_var("MAX_INPUT_BYTES") };
+        match s {
+            Source::Bytes(data) => assert_eq!(data, payload),
+            _ => panic!("expected Bytes"),
+        }
+    }
 }
