@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
+use pdf_render::RenderSettings;
 use pdf_render::pdf_interpret::InterpreterSettings;
 use pdf_render::pdf_syntax::Pdf;
-use pdf_render::RenderSettings;
 
 use crate::domain::error::ExtractionError;
 use crate::domain::ports::PdfPageRenderer;

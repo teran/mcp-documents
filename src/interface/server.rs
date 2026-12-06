@@ -1094,8 +1094,8 @@ mod tests {
 
     #[test]
     fn redacted_args_never_logs_bytes_content() {
-        let secret = "aGVsbG8gd29ybGQ="; // base64 of "hello world"
-        let args = redacted_args("/tmp/f.pdf", Some(secret));
+        let secret = base64::engine::general_purpose::STANDARD.encode(b"hello world");
+        let args = redacted_args("/tmp/f.pdf", Some(&secret));
         let s = args.to_string();
         assert!(s.contains("\"path\":\"/tmp/f.pdf\""), "got: {s}");
         assert!(s.contains("\"bytes_present\":true"), "got: {s}");
