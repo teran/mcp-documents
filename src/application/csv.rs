@@ -186,4 +186,26 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ExtractionError::ResourceLimit(_)));
     }
+
+    #[test]
+    fn extract_markdown_char_cap_boundary_passes() {
+        // Exactly at the cap (`==`) must pass; only strictly-over is rejected.
+        // Kills the `> -> >=` mutant on the MAX_RETURN_CHARS check.
+        let u = CsvUseCase::new_with_max_chars(
+            Arc::new(FakeClassifier {
+                kind: DocumentKind::Csv,
+            }),
+            Arc::new(FakeReader {
+                info: CsvInfo {
+                    row_count: 1,
+                    column_count: 1,
+                    header: vec!["a".into()],
+                },
+                markdown: "abcd".into(), // 4 chars == cap
+            }),
+            4,
+        );
+        let out = u.extract_markdown(&Source::Bytes(vec![1]), None).unwrap();
+        assert_eq!(out.markdown, "abcd");
+    }
 }

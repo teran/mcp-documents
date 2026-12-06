@@ -80,12 +80,21 @@ cargo build --release --features ocr-native
 cargo fmt --check             # or: cargo fmt
 cargo clippy --all-targets -- -D warnings
 
+# mutation testing (hard gate, C02)
+cargo install cargo-mutants --locked   # once
+cargo mutants
+
+# secret scan (CI-only gate over the current state, C03)
+gitleaks detect --source . --redact
+
 # coverage (default-build gate ≥ 95 lines; ocr-native gate ≥ 85)
 cargo llvm-cov --html
 cargo llvm-cov --fail-under-lines 95
 ```
 
-Run `cargo fmt`, `cargo clippy` with `-D warnings`, and the 95% coverage gate (default build) / 85% gate (`ocr-native`) before considering work complete.
+Run `cargo fmt`, `cargo clippy` with `-D warnings`, the mutation gate
+(`cargo-mutants`), the secret scan (gitleaks), and the 95% coverage gate
+(default build) / 85% gate (`ocr-native`) before considering work complete.
 
 ## Do-not-violate checklist
 

@@ -31,16 +31,19 @@ docker build -t mcp-documents .  # or build via the multi-stage Dockerfile
 ## Running checks (CI gate)
 
 ```bash
-cargo fmt --check                          # formatting
-cargo clippy --all-targets -- -D warnings  # lint (warnings denied)
-cargo test                                 # default build tests
-cargo build --release                      # ensure release compiles
-cargo llvm-cov --fail-under-lines 85       # coverage gate (default build)
+make fmt-check                           # formatting (rustfmt --check)
+make lint                                # clippy, warnings denied
+make test                                # default build tests
+make build-release                       # ensure release compiles
+make coverage                            # coverage gate (default build, >=95%)
+make mutation                            # cargo-mutants hard gate (C02), fails <80% score
 cargo llvm-cov --features ocr-native --fail-under-lines 85  # coverage gate (ocr-native)
 ```
 
 The **≥85% line-coverage gate runs on BOTH the default and `ocr-native`
-builds** — please run both before opening a PR.
+builds** — please run both before opening a PR. CI also runs a **gitleaks
+secret scan** over the current state on every PR (findings must be fixed, not
+suppressed) plus `cargo audit` and `cargo deny check`.
 
 ## Architecture & layer rules (summary)
 
@@ -107,8 +110,8 @@ See [`AGENTS.md`](./AGENTS.md) for the complete "do-not-violate" checklist.
   reproduction, the document kind, and the exact error/`RUST_BACKTRACE`.
 - **Security vulnerabilities** → **do not** open a public issue. Report
   privately via **GitHub Security Advisories** (see [`SECURITY.md`](./SECURITY.md)).
-- **PRs** → keep changes focused, run the full check suite (fmt, clippy, tests,
-  both coverage gates), and reference any related issue. CI runs
-  fmt/clippy/test/coverage/ocr-native/audit/deny automatically.
+- **PRs** → keep changes focused, run the full check suite (fmt, lint, tests,
+  both coverage gates, mutation), and reference any related issue. CI runs
+  fmt/lint/test/coverage/mutation/ocr-native/audit/deny/gitleaks automatically.
 
 The maintainers will review promptly. Thanks for contributing!

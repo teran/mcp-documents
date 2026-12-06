@@ -365,4 +365,49 @@ mod tests {
         assert!(matches!(err, ExtractionError::Io(_)));
         assert!(err.to_string().contains("not a regular file"));
     }
+
+    #[test]
+    fn read_path_no_follow_exact_limit_passes() {
+        // A file exactly `MAX_INPUT_BYTES` must be accepted; only strictly-over
+        // is rejected. Kills the `> -> >=` mutant on the read cap.
+        let _g = lock();
+        unsafe { std::env::set_var("MAX_INPUT_BYTES", "10") };
+        let dir = std::env::temp_dir().join(format!("mcp-readlimit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("exact.bin");
+        std::fs::write(&p, vec![0u8; 10]).unwrap();
+        let got = read_path_no_follow(&p).unwrap();
+        assert_eq!(got.len(), 10);
+        std::fs::remove_dir_all(&dir).unwrap();
+        unsafe { std::env::remove_var("MAX_INPUT_BYTES") };
+    }
+
+    #[test]
+    fn validate_bytes_exact_limit_passes() {
+        // `Source::Bytes` exactly `MAX_INPUT_BYTES` must pass. Kills the
+        // `> -> >=` mutant on the bytes-size check.
+        let _g = lock();
+        unsafe { std::env::set_var("MAX_INPUT_BYTES", "10") };
+        let s = validate_source(&Source::Bytes(vec![0u8; 10])).unwrap();
+        assert!(matches!(s, Source::Bytes(_)));
+        unsafe { std::env::remove_var("MAX_INPUT_BYTES") };
+    }
+
+    #[test]
+    fn validate_path_exact_limit_passes() {
+        // A path file exactly `MAX_INPUT_BYTES` must pass. Kills the
+        // `> -> >=` mutant on the path metadata size check.
+        let _g = lock();
+        unsafe { std::env::set_var("MAX_INPUT_BYTES", "10") };
+        let dir = std::env::temp_dir().join(format!("mcp-vallimit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("ALLOW_ROOT_DIR", &dir) };
+        let p = dir.join("exact.bin");
+        std::fs::write(&p, vec![0u8; 10]).unwrap();
+        let s = validate_source(&Source::Path(p.clone())).unwrap();
+        assert!(matches!(s, Source::Path(_)));
+        std::fs::remove_dir_all(&dir).unwrap();
+        unsafe { std::env::remove_var("MAX_INPUT_BYTES") };
+        unsafe { std::env::remove_var("ALLOW_ROOT_DIR") };
+    }
 }

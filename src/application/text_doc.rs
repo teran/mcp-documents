@@ -210,6 +210,25 @@ mod tests {
     }
 
     #[test]
+    fn char_cap_boundary_passes() {
+        // "ab cd" joins to exactly 5 chars == cap; only strictly-over is
+        // rejected. Kills the `> -> >=` mutant on the MAX_RETURN_CHARS check.
+        let u = TextDocUseCase::new_with_max_chars(
+            Arc::new(FakeClassifier {
+                kind: DocumentKind::Docx,
+            }),
+            Arc::new(FakeReader {
+                text: "ab cd".to_string(),
+            }),
+            5,
+        );
+        let out = u
+            .extract_markdown(&Source::Bytes(vec![1]), DocumentKind::Docx, None)
+            .unwrap();
+        assert_eq!(out.markdown, "ab cd");
+    }
+
+    #[test]
     #[allow(clippy::reversed_empty_ranges)]
     fn from_greater_than_to_is_malformed() {
         let u = uc(DocumentKind::Docx, "a b c");

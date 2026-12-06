@@ -28,7 +28,7 @@ endif
 TESSDATA_MIRROR := https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_best@main
 TESSDATA_LANGS  := eng rus
 
-.PHONY: build build-local prepare-tessdata test coverage fmt lint check-ocr check
+.PHONY: build build-local prepare-tessdata test coverage fmt fmt-check lint check-ocr check mutation audit deny build-release
 
 ## Ensure eng.traineddata + rus.traineddata exist in the tesseract-rs cache dir
 ## (download them from a mirror if missing). Required before any `ocr-native`
@@ -72,6 +72,49 @@ fmt:
 ## Lint with warnings denied.
 lint:
 	$(CLIPPY) --all-targets -- -D warnings
+
+## Format check (CI) — fails if the tree is not formatted.
+fmt-check:
+	$(RUSTFMT) --check
+
+## Mutation testing hard gate (cargo-mutants). Requires `cargo install
+## cargo-mutants`. The gate FAILS when the mutation score (caught /
+## (caught+missed)) is below $(MUTATION_SCORE)% (default 80, matching the Go
+## gremlins 80/80 convention). cargo-mutants has no built-in score threshold, so
+## we parse its summary line; the full survivor list is kept in
+## /tmp/mcp-mutants.log for review. Survivors are a coverage-quality signal (C02).
+MUTATION_SCORE ?= 80
+
+mutation:
+	@$(CARGO) mutants > /tmp/mcp-mutants.log 2>&1 || true; \
+	summary=$$(grep -E 'mutants tested' /tmp/mcp-mutants.log | tail -1); \
+	if [ -z "$$summary" ]; then \
+		echo "mutation: no cargo-mutants summary; output below" >&2; cat /tmp/mcp-mutants.log >&2; exit 1; \
+	fi; \
+	caught=$$(printf '%s' "$$summary" | sed -nE 's/.* ([0-9]+) caught.*/\1/p'); \
+	missed=$$(printf '%s' "$$summary" | sed -nE 's/.* ([0-9]+) missed.*/\1/p'); \
+	if [ -z "$$caught" ] || [ -z "$$missed" ]; then \
+		echo "mutation: could not parse summary: $$summary" >&2; exit 1; \
+	fi; \
+	score=$$(( caught * 100 / (caught + missed) )); \
+	echo "mutation score: $$score% (threshold $(MUTATION_SCORE)%)"; \
+	if [ "$$score" -ge "$(MUTATION_SCORE)" ]; then \
+		echo "mutation: PASS"; \
+	else \
+		echo "mutation: FAIL — score $$score% < $(MUTATION_SCORE)%; $$missed mutants survive; see /tmp/mcp-mutants.log" >&2; exit 1; \
+	fi
+
+## Dependency security audit (RustSec advisory DB).
+audit:
+	$(CARGO) audit
+
+## License + advisory + ban policy check.
+deny:
+	$(CARGO) deny check
+
+## Release build (default features) — compile-check that release mode builds.
+build-release:
+	$(CARGO) build --release
 
 ## Compile-check the OCR feature (still needs C++/CMake + rus.traineddata).
 check-ocr:

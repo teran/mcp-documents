@@ -191,4 +191,20 @@ mod tests {
             Err(ExtractionError::ResourceLimit(_))
         ));
     }
+
+    #[test]
+    fn check_render_cap_operator_order_and_boundaries() {
+        // Kills the `||` -> `&&` mutant on line 59: with `&&` binding tighter
+        // than `||`, a wide-but-short page (first operand false, height over
+        // the side cap) would be wrongly accepted.
+        assert!(matches!(
+            check_render_cap(100, 20_000, 0), // height exceeds MAX_RENDER_SIDE
+            Err(ExtractionError::ResourceLimit(_))
+        ));
+        // Exact-boundary sides are accepted (`>` not `>=`/`==`).
+        assert!(check_render_cap(MAX_RENDER_SIDE, 100, 0).is_ok());
+        assert!(check_render_cap(100, MAX_RENDER_SIDE, 0).is_ok());
+        // Exact-boundary pixel count (100M) is accepted.
+        assert!(check_render_cap(10_000, 10_000, 0).is_ok());
+    }
 }

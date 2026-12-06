@@ -72,4 +72,14 @@ mod tests {
     fn empty() {
         assert_eq!(render_table(None, vec![]), "");
     }
+
+    #[test]
+    fn single_column_exact() {
+        // Exact-equality (not `contains`) so a `while v.len() < ncols` -> `<=`
+        // mutant that pads one extra empty column fails.
+        assert_eq!(
+            render_table(Some(vec!["a".into()]), vec![vec!["x".into()]]),
+            "| a |\n| --- |\n| x |\n"
+        );
+    }
 }

@@ -1094,8 +1094,8 @@ mod tests {
 
     #[test]
     fn redacted_args_never_logs_bytes_content() {
-        let secret = "aGVsbG8gd29ybGQ="; // base64 of "hello world"
-        let args = redacted_args("/tmp/f.pdf", Some(secret));
+        let secret = base64::engine::general_purpose::STANDARD.encode(b"hello world");
+        let args = redacted_args("/tmp/f.pdf", Some(&secret));
         let s = args.to_string();
         assert!(s.contains("\"path\":\"/tmp/f.pdf\""), "got: {s}");
         assert!(s.contains("\"bytes_present\":true"), "got: {s}");
@@ -2335,6 +2335,17 @@ mod coverage_tests {
             .await
             .unwrap();
         assert_eq!(res.is_error, Some(false));
+    }
+
+    #[test]
+    fn to_range_handles_all_bound_combinations() {
+        // Kills the `to_range -> None` and `from.is_none() && to.is_none() ->
+        // ||` mutants: only both-None yields None; any single bound yields a
+        // range with the other defaulted.
+        assert_eq!(to_range(None, None), None);
+        assert_eq!(to_range(Some(1), Some(3)), Some(1..3));
+        assert_eq!(to_range(Some(1), None), Some(1..usize::MAX));
+        assert_eq!(to_range(None, Some(3)), Some(0..3));
     }
 
     #[test]

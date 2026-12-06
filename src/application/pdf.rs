@@ -419,6 +419,31 @@ mod tests {
         assert_eq!(out.markdown, "ocr-0\n\nocr-1\n\nocr-2\n\nocr-3");
     }
 
+    #[tokio::test]
+    async fn ocr_page_cap_boundary_passes() {
+        // Exactly at the cap (`==`) must succeed; only strictly-over is
+        // rejected. Kills the `> -> >=` mutant on the OCR_MAX_PAGES check.
+        let u = PdfUseCase::new_with_limits(
+            Arc::new(FakeClassifier {
+                kind: DocumentKind::Pdf,
+            }),
+            Arc::new(FakeTextSource {
+                info: info_with(&[0, 1, 2]), // 3 OCR pages
+            }),
+            Arc::new(FakeRenderer),
+            Arc::new(FakeOcr),
+            3, // cap == OCR page count
+            2,
+        );
+        let out = u
+            .extract_markdown(&Source::Bytes(vec![9]), None)
+            .await
+            .unwrap();
+        // 3 OCR pages (0..2) + 1 text page (3) = 4 pages total; crucially no
+        // ResourceLimit since ocr_pages.len() (3) == cap (3).
+        assert_eq!(out.pages.len(), 4);
+    }
+
     #[test]
     fn pages_in_range_filters_needing_ocr() {
         let pc = vec![
