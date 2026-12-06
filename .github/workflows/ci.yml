@@ -172,18 +172,20 @@ jobs:
         run: make deny
 
   gitleaks:
-    # Secret scan over the repository's current state on every PR — a dedicated
-    # hard-gate job (C03/N28). We scan the current working tree (not full git
-    # history); findings are FIXED, not suppressed (S05). CI-only: gitleaks
-    # never runs at runtime.
+    # Secret scan over the repository's CURRENT STATE (working tree) on every PR
+    # — a dedicated hard-gate job (C03/N28). We deliberately scan the current
+    # tree only (gitleaks --no-git, no git history) per project policy; findings
+    # are FIXED, not suppressed (S05). CI-only: gitleaks never runs at runtime.
     name: gitleaks (secret scan)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Run gitleaks (current state)
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install gitleaks
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
+      - name: Run gitleaks (current state, no history)
+        run: gitleaks detect --source . --no-git --redact --verbose
 
   docker-build:
     # Build the self-contained OCR image on every commit (PR + master) WITHOUT
