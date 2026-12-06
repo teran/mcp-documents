@@ -8,7 +8,8 @@
 #     (`ghcr.io/teran/mcp-documents:<tag>` and `:latest`).
 #
 # The full OCR build needs a C++ compiler + CMake + internet at build time and
-# pre-provisioned `rus.traineddata` (tesseract-rs only auto-downloads eng/tur).
+# pre-provisioned `rus.traineddata` (tesseract-rs only auto-downloads eng/tur);
+# `make build` handles provisioning + the SHA-256 supply-chain check.
 
 name: Release
 
@@ -35,20 +36,20 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: cargo fmt --check
-        run: cargo fmt --check
-      - name: cargo clippy --all-targets -- -D warnings
-        run: cargo clippy --all-targets -- -D warnings
-      - name: cargo test
-        run: cargo test
+      - name: make fmt-check
+        run: make fmt-check
+      - name: make lint
+        run: make lint
+      - name: make test
+        run: make test
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
-      - name: cargo audit
-        run: cargo audit
+      - name: make audit
+        run: make audit
       - name: Install cargo-deny
         uses: taiki-e/install-action@cargo-deny
-      - name: cargo deny check
-        run: cargo deny check
+      - name: make deny
+        run: make deny
 
   release-binary:
     name: release binary (ocr-native)
@@ -64,15 +65,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake curl
-      - name: Provision rus.traineddata for tesseract-rs
-        # SHA-256 matches RUS_TESSDATA_SHA256 (supply-chain guard).
-        run: |
-          mkdir -p "$HOME/.tesseract-rs/tessdata"
-          curl -fL -o "$HOME/.tesseract-rs/tessdata/rus.traineddata" \
-            "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_best@main/rus.traineddata"
-          echo "b617eb6830ffabaaa795dd87ea7fd251adfe9cf0efe05eb9a2e8128b7728d6b6  $HOME/.tesseract-rs/tessdata/rus.traineddata" | sha256sum -c -
-      - name: cargo build --release --features ocr-native
-        run: cargo build --release --features ocr-native
+      - name: make build (prepare-tessdata + cargo build --release --features ocr-native)
+        # make build runs `prepare-tessdata` (downloads eng+rus traineddata from
+        # the jsdelivr mirror and verifies rus against its pinned SHA-256, matching
+        # RUS_TESSDATA_SHA256 — supply-chain guard) and then builds with
+        # `TESSERACT_EMBED_LANGUAGES=eng,rus cargo build --release --features ocr-native`.
+        run: make build
       - name: Upload release asset
         uses: softprops/action-gh-release@v3
         with:

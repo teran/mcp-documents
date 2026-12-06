@@ -1011,6 +1011,33 @@ mod tests {
         assert_eq!(res.is_error, Some(false));
         let text = res.content[0].as_text().unwrap().text.clone();
         assert!(text.contains("\"page_count\": 2"));
+        // S15/N49: the info tool result carries the structure natively.
+        let sc = res
+            .structured_content
+            .as_ref()
+            .expect("structured_content set");
+        assert_eq!(sc["kind"], rmcp::serde_json::json!("pdf"));
+        assert_eq!(sc["page_count"], rmcp::serde_json::json!(2));
+    }
+
+    #[tokio::test]
+    async fn pdf_extract_markdown_stays_text_only() {
+        // S15/N49 guard: *_extract_markdown tools return real Markdown text and
+        // must NOT set structured_content (no regression to opaque structured data).
+        let s = server(DocumentKind::Pdf);
+        let res = s
+            .pdf_extract_markdown(Parameters(PdfExtractParams {
+                path: "x.pdf".into(),
+                bytes: b64(b"x"),
+                page_from: None,
+                page_to: None,
+            }))
+            .await
+            .unwrap();
+        assert!(
+            res.structured_content.is_none(),
+            "extract tools must stay text-only"
+        );
     }
 
     #[tokio::test]
