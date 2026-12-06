@@ -603,7 +603,7 @@ The pipeline **binds to the Makefile build-system interface (R07)** — jobs cal
 2. `make lint` — `cargo clippy --all-targets -- -D warnings`.
 3. `make test` — default-build tests (MSRV 1.89 + latest stable matrix); `make build-release` compiles release mode.
 4. `make coverage` — line coverage **≥ 95% on the default build** (C01).
-5. `make mutation` — **`cargo-mutants` as a hard gate** (C02/N15).
+5. `make mutation` — **`cargo-mutants` as a hard gate** (C02/N15), failing when the mutation score is below `MUTATION_SCORE` (default **80%**, matching the Go gremlins 80/80 convention; cargo-mutants has no built-in threshold, so the target parses its summary).
 6. `make audit` (`cargo audit`) and `make deny` (`cargo deny check`) — dependency/SAST (S05).
 7. **gitleaks** — a dedicated secret-scan job over the repository's **current state on every PR** (C03/N28); findings are fixed, not suppressed.
 8. **Docker `ocr-native` build** — compiles vendored Tesseract/Leptonica, embeds eng+rus tessdata, and enforces the ≥ 85% coverage gate.

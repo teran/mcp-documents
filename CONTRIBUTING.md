@@ -36,7 +36,7 @@ make lint                                # clippy, warnings denied
 make test                                # default build tests
 make build-release                       # ensure release compiles
 make coverage                            # coverage gate (default build, >=95%)
-make mutation                            # cargo-mutants hard gate (C02)
+make mutation                            # cargo-mutants hard gate (C02), fails <80% score
 cargo llvm-cov --features ocr-native --fail-under-lines 85  # coverage gate (ocr-native)
 ```
 
