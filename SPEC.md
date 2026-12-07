@@ -52,6 +52,10 @@ PDF+OCR was the founding capability; multi-format support is now a natural exten
 - **Routing:** PDF keeps the per-page classify → render → OCR → merge path; **non-PDF formats go straight through their dedicated adapter (no OCR)**.
 - **Known limitation:** legacy binary `.ppt` is a whole-document unit (no per-slide addressing); ODF (`odt`/`ods`/`odp`) and EPUB have no dedicated `_info`/`_extract_markdown` tools (only classification + CLI whole-document fallback via `anydoc`).
 
+### 3.3 Deployment type (M06 Local)
+
+**Deployment type: Local (stdio-only)** — M06 Local. The server is launched as a stdio MCP server (default) or a standalone CLI; there is no HTTP transport and no `-mode http|stdio` flag (Local is effectively fixed to stdio). **Container image:** although a Docker image is built for deploying the stdio binary as a containerized service (`nobody`/UID 65534, `ALLOW_ROOT_DIR=/data`), this is a deployment convenience for a Local server — no remote HTTP use case exists; per B03/N17 this is a documented deviation (image for a stdio-only Local server).
+
 ## 4. Library Choice
 
 ### 4.1 PDF engine: `pdf-inspector` (used directly)
@@ -70,7 +74,7 @@ For PDFs we use **`pdf-inspector` directly** rather than through `anydoc`, becau
 
 ### 4.2 OCR engine choice: `tesseract-rs` (primary, feature-gated)
 
-The MCP server must ship as a **single self-contained binary with ZERO runtime system dependencies** — no installed Tesseract, no `libtesseract`/`libleptonica`, no `tessdata` files on disk, and no external binary invoked. **`tesseract-rs`** (crate `tesseract-rs`, cafercangundogdu, v0.4.0, MIT) with its **`embed-tessdata`** feature satisfies this: Tesseract + Leptonica are **vendored and compiled from source at build time**, and the language data is **embedded into the binary**, so the runtime needs no system OCR and no `tessdata` directory.
+The MCP server must ship as a **single self-contained binary with ZERO runtime system dependencies** — no installed Tesseract, no `libtesseract`/`libleptonica`, no `tessdata` files on disk, and no external binary invoked. **`tesseract-rs`** (crate `tesseract-rs`, cafercangundogdu, v0.6.0, MIT) with its **`embed-tessdata`** feature satisfies this: Tesseract + Leptonica are **vendored and compiled from source at build time**, and the language data is **embedded into the binary**, so the runtime needs no system OCR and no `tessdata` directory.
 
 **Feature gate — `ocr-native` (default OFF):** to keep local `cargo build`/`cargo test` **pure-Rust** (no C++ compiler / CMake / `rus.traineddata` needed), the heavy OCR dependency `tesseract-rs` is an **optional dependency** gated behind the cargo feature **`ocr-native`** (default OFF).
 
@@ -80,7 +84,7 @@ The MCP server must ship as a **single self-contained binary with ZERO runtime s
 
 #### 4.2.1 Primary: `tesseract-rs` (embed-tessdata)
 
-- **Crate:** `tesseract-rs = { version = "0.4.0", features = ["embed-tessdata"] }`.
+- **Crate:** `tesseract-rs = { version = "0.6.0", features = ["embed-tessdata"] }` (optional, gated behind the `ocr-native` feature, default OFF).
 - **Engine:** compiles Tesseract + Leptonica from source at **build time** (vendored). Runtime needs **no** system `tesseract` / `libtesseract` / `libleptonica` / `tessdata` — stays a single self-contained binary.
 - **Languages:** embedded at build time via the env var `TESSERACT_EMBED_LANGUAGES=eng,rus cargo build`. The **default is English + Turkish (`eng, tur`) — Russian is NOT included by default**, so the build **MUST set `TESSERACT_EMBED_LANGUAGES=eng,rus`** to support the Russian documents this server targets.
 - **Runtime init — gotcha:** `init_embedded("eng+rus")` does **NOT** work: the embedded tessdata map is keyed **per single language**, so a `"eng+rus"` lookup returns `None` → `InitError`. **Workaround (still zero external runtime deps):** at startup, materialize the embedded bytes (via `get_embedded_tessdata` / `embedded_languages`) into a **stable per-user cache dir**, then call `init(cache_dir, "eng+rus")`. The bytes come from the embedded binary, not disk/network, so the single-binary / zero-runtime-dep property is preserved.
@@ -113,7 +117,7 @@ The OCR engine consumes **bitmap images**, not PDFs, so the pipeline needs a PDF
 #### 4.3.1 Result: `pdf_render` confirmed
 
 - Both succeeded on all PDFs and Cyrillic came through in both, but **`pdf_render` was cleaner**: it read a small-font receipt correctly that `rasterrocket` garbled (`Чек 1`: pdf_render read "Яндекс … Итого 97.00 Р", rasterrocket produced garbage), and it kept Latin/Cyrillic word shapes intact where `rasterrocket` mangled them.
-- **`pdf-render` is pure Rust** (pdf-interpret + skrifa + ttf-parser + image/png + vello_cpu), statically linkable into a single binary, with **no native/-sys deps**. Version used: ~v1.0.0-beta.17.
+- **`pdf-render` is pure Rust** (pdf-interpret + skrifa + ttf-parser + image/png + vello_cpu), statically linkable into a single binary, with **no native/-sys deps**. Version used: `=1.3.0` (pinned exact).
 - **`rasterrocket` is REJECTED:** it is **not** pure Rust / not single-binary — it pulls `freetype-rs` (system FreeType via pkg-config) and `openjpeg-sys`; `ldd` shows it dynamically links `libfreetype.so.6`. Also its crates.io release is broken (sub-crate `rasterrocket-color` versions yanked → resolution fails; only the git workspace works). This violates the single-self-contained-static-binary / zero-runtime-system-deps requirement.
 - **`mupdf` (AGPL) and `pdfium-render` (needs a pdfium binary at runtime)** remain **dropped** for the same reason.
 
@@ -556,6 +560,70 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 | `MAX_DECOMPRESSED_BYTES` | `256 * 1024 * 1024` (256 MiB) | Cap on the decompressed size of a single archive member (e.g. a PPTX slide part) — guards against decompression bombs. Exceeding → `ResourceLimit`. |
 | `ALLOW_ROOT_DIR` | `~/Documents` (Unix; `/` fallback if no home) / system volume root (Windows) | Every `path` is canonicalized (leading `~` expanded) and must be within this root; paths outside are rejected. The container sets `ALLOW_ROOT_DIR=/data`. |
 
+### 10.3 Domain security audit (S14)
+
+**Auditor:** security subagent. This is a domain-specific audit layered on the common criteria (S01–S13, N-codes); it hardens the generic codes for mcp-documents' actual subject matter and adds domain requirements the common list does not cover. It never weakens or renumbers S01–S13.
+
+#### (a) Application profile
+
+| Aspect | Value |
+|--------|-------|
+| **Purpose & role** | MCP server that extracts text/Markdown from documents (PDF with OCR, MS Office, RTF, CSV, ODF/EPUB) shipped as a single self-contained binary. Its single primary job is a **local, read-only arbitrary-file-read-and-parse** tool: it reads documents from the local filesystem (`ALLOW_ROOT_DIR`) or decodes caller-supplied base64 `bytes`, and returns Markdown/JSON. |
+| **Callers** | A **local stdio MCP client** (editor/agent host — assumed trusted, per §10.1), and the bundled **CLI** (`classify`/`extract` subcommands). Both hold the privilege of the process user; neither is a remote client. |
+| **External systems** | **None.** No upstream APIs, registries, datastores, or network egress from the core library. The only "external" surface is the **local filesystem** (`ALLOW_ROOT_DIR` + the tessdata cache dir) and the process's own CPU/memory for rendering/OCR. |
+| **Data** | Arbitrary user documents (PDF, doc/docx/rtf, xls/xlsx, ppt/pptx, csv, ODF/EPUB) read from `ALLOW_ROOT_DIR` or decoded from base64 `bytes`; plus OCR tessdata materialized to a per-user cache dir. |
+| **Transport / deployment** | **Local (stdio)** — M06 Local; no network reachability, no reverse proxy (TLS out of scope, S01 n/a). Deployment: desktop process and a Docker container running as `nobody` (UID 65534) with `ALLOW_ROOT_DIR=/data`, `XDG_CACHE_HOME=/cache`. |
+| **Language / runtime** | Rust (memory-safe, no GC, `tokio` async, `rmcp` MCP framework). Supply-chain surface (S13) = Cargo deps incl. `anydoc`, `pdf-inspector`, `pdf-render`, `tesseract-rs`, `calamine`, `zip`, `quick-xml`, `csv`; vendored Tesseract+Leptonica compiled at build time. |
+
+#### (b) Trust boundaries & domain threat model
+
+**Trust zones (from most to least trusted):** (1) The MCP client / model host — trusted by design (arbitrary-file-read-by-design, §10.1); (2) The server process (this binary) — the enforcement boundary; (3) The local filesystem (`ALLOW_ROOT_DIR` tree + tessdata cache) — *untrusted tree*; (4) The document input (file bytes or base64 `bytes`) — **fully untrusted**, parsed by third-party parsers.
+
+**Boundary crossings (STRIDE applied to this domain):** client→server (path/bytes/ranges from a compromised or prompt-injection-steered host); server→filesystem (path validation + read against a hostile local tree — symlink escape / TOCTOU); server→document parsers (raw file bytes → malformed/encrypted document → panic, decompression bomb, giant pixmap, resource exhaustion); parsers→server (extracted text/bitmaps → CPU/memory exhaustion DoS, no egress); server→client (Markdown/JSON output → integrity of returned content).
+
+**Threat model statement:** with **no network and no external system**, the dominant threats are (1) **unauthorized/hostile file disclosure** via a prompt-injection-steered client, bounded only by `ALLOW_ROOT_DIR` and the process user's OS permissions; (2) **resource-exhaustion DoS** (decompression bombs, giant render pixmaps, OCR fan-out); (3) **parser crashes/panics** from malformed documents. The C-I-A consequence of a fully compromised client is bounded read access to `ALLOW_ROOT_DIR` files readable by the process user — the **documented, accepted trust model** (§10.1), not a bug.
+
+#### (c) Data sensitivity classification → C-I-A requirements
+
+| Data class | Sensitivity | Confidentiality (C) | Integrity (I) | Availability (A) |
+|------------|-------------|---------------------|---------------|------------------|
+| Document content from `ALLOW_ROOT_DIR`/`bytes` (may be PII, financial, legal) | **Restricted** | **MUST** be scoped by `ALLOW_ROOT_DIR` + process-user OS ACLs; canonicalize + `O_NOFOLLOW` + fstat-on-same-fd; never persisted; never logged (L05) | **MUST** return true content — no silent partial/empty output; correct merge/range slicing | **MUST** not be disruptable by one hostile file: size caps → `ResourceLimit`, never OOM/abort |
+| Rendered page bitmaps (OCR intermediates) | **Internal/transient** | In memory per request only; not logged | Produced from the actual page (geometry passed, not guessed) | Bounded by `MAX_RENDER_PIXELS`/`MAX_RENDER_SIDE` → `ResourceLimit` |
+| tessdata cache (`~/.cache/mcp-documents/tessdata`, `/cache`) | **Public/non-secret** | No confidentiality need | Size-checked at startup (idempotent, self-healing) | Startup fast-path; rewrite-on-mismatch failure-tolerant |
+| Tool output (Markdown/JSON) | **Restricted-derived** | Returns doc content to trusted client (intended sink) | **MUST** be bounded by `MAX_RETURN_CHARS` (50M) | Bounded return prevents memory blowup |
+
+**Derived requirements:** **Confidentiality** — reads are *confined, not encrypted*: no remote party, nothing persisted → encryption-at-rest (X04) not applicable; control is access scoping (path allowlist + OS ACLs); content never logged. **Integrity** — extraction deterministic and complete-or-fail; no mutating tools (all read-only), so X02 idempotency and S12 HITL not required (all tools `readOnlyHint:true`). **Availability** — every resource cap → `ExtractionError::ResourceLimit` (tool-level, never crash); every parser call wrapped in `catch_unwind`.
+
+#### (d) Domain-specific attack vectors (beyond generic S01–S13) → requirements
+
+| # | Attack vector | Threat/impact | Mitigation (requirement) | Status in code |
+|---|---------------|---------------|--------------------------|----------------|
+| D1 | Path traversal / symlink escape & TOCTOU (hardens S04) | Disclosure outside `ALLOW_ROOT_DIR` | Canonicalize every path; require inside *any* root; `O_NOFOLLOW` + fstat same descriptor; reject non-regular files | ✅ `canonicalize_within_root` + `open_no_follow` + fstat same `File` + `!meta.is_file()` (file_reader.rs) |
+| D2 | Size-blowup on path read | OOM | Cap read at `MAX_INPUT_BYTES`+1 via `file.take(...)`, reject over-limit | ✅ `read_path_no_follow` `take(max+1)` + re-check (file_reader.rs) |
+| D3 | Base64 bomb | Giant allocation before decode | Enforce `MAX_INPUT_BYTES` before decode via `(len/4)*3 > max` → `ResourceLimit`; invalid base64 → `Malformed` | ✅ pre-decode guard (tools.rs) |
+| D4 | Decompression bomb (zip/PPTX) | Memory exhaustion | Cap each decompressed member at `MAX_DECOMPRESSED_BYTES` via `take(max+1)` → `ResourceLimit` | ✅ `pptx_extract_slides` cap + re-check (presentation.rs) |
+| D5 | Zip-slip / member-name abuse | Path escape on extract — not exploitable (read-only in-memory by exact key) | Never write archive members to disk; skip invalid-UTF-8 member names | ✅ read-only in-memory `ZipArchive`; invalid-UTF-8 skipped (presentation.rs) |
+| D6 | Giant render pixmap | Memory exhaustion in rasterizer | Estimate dims from crop box × scale; enforce `MAX_RENDER_PIXELS`/`MAX_RENDER_SIDE` before render | ✅ `estimate_dimensions` + `check_render_cap` (pdf_renderer.rs) |
+| D7 | OCR resource exhaustion | CPU/memory DoS | Cap pages (`OCR_MAX_PAGES` 300), bound parallelism (`OCR_CONCURRENCY` semaphore), `spawn_blocking` workers, `Arc`-share PDF bytes | ✅ `PdfUseCase::ocr_pages_concurrently` (config.rs, application/pdf.rs) |
+| D8 | Malformed/encrypted document → parser panic | Process abort | Wrap every parse/convert/render in `catch_unwind` → tool-level error; encrypted → `Encrypted`; malformed → `Malformed` | ✅ `catch_unwind` in renderer, presentation (pdf_renderer.rs, presentation.rs) |
+| D9 | `MAX_RETURN_CHARS` blowup (enormous "word"/row) | Output memory blowup | Cap returned output at `MAX_RETURN_CHARS` (50M) for all extractors → `ResourceLimit` | ✅ default 50M (config.rs); applied per §10.1 |
+| D10 | Prompt injection steering file reads (hardens S07) | Expanded disclosure within root | Treat all document content as untrusted data; must not influence path resolution/routing/bypass `ALLOW_ROOT_DIR`; content is data-only, never re-executed as path/command | ✅ content is data-only; no egress/shell-out; routing uses operator `path`/`bytes` |
+| D11 | Confidence/classification confusion (trusting extension) | Wrong parser on hostile bytes | Prefer content-based/magic-byte detection (`.ppt` vs `.pptx` via `PK\x03\x04`); extension only fallback (CSV) | ✅ `is_pptx` magic-byte (presentation.rs); §10.1 |
+| D12 | Supply chain / build-time poisoning (hardens S13) | Compromised binary | Pin `rus.traineddata` SHA-256; pin base images by digest; vendor/compile Tesseract+Leptonica at build time; no runtime download/shell-out | ✅ pinned SHA-256 + digest-pinned images; vendored |
+
+#### (e) Filled auditor checklist (S14)
+
+- [x] Trust zones and boundaries enumerated and documented.
+- [x] A concrete threat model for this domain recorded (STRIDE on four real boundaries; no remote/SSRF surface).
+- [x] Every data class classified with C-I-A requirements (+ encryption-at-rest X04 determination).
+- [x] Domain-specific attack vectors identified beyond generic S01–S13 (D1–D12).
+- [x] Each vector mapped to a concrete requirement with implementation status.
+- [x] S02 redaction and L05 no-secrets-in-logs confirmed for this domain's data (content never logged; no credentials exist).
+- [x] Destructive ops flagged `destructiveHint` with HITL (S12) — N/A, all tools read-only.
+- [x] Mutating tools carry real idempotency (X02) — N/A, no mutating tools.
+- [x] Filesystem access scoped per S04 + extended (D1/D2/D11).
+- [x] Audit produced by the `security` agent and embedded verbatim (S14, absence = N38).
+
 ## 11. Testing & Coverage Strategy (default ≥ 95%; `ocr-native` ≥ 85%)
 
 The coverage goal is achieved by testing each layer at the right level. The suite runs in **both configurations**: the default (pure-Rust, `NoopOcrProvider`) build targets **≥ 95%** line coverage, and the full `ocr-native` build (real `TesseractOcrProvider`) targets **≥ 85%** (the heavier OCR path has a smaller dedicated surface).
@@ -605,7 +673,7 @@ The pipeline **binds to the Makefile build-system interface (R07)** — jobs cal
 4. `make coverage` — line coverage **≥ 95% on the default build** (C01).
 5. `make mutation` — **`cargo-mutants` as a hard gate** (C02/N15), failing when the mutation score is below `MUTATION_SCORE` (default **80%**, matching the Go gremlins 80/80 convention; cargo-mutants has no built-in threshold, so the target parses its summary).
 6. `make audit` (`cargo audit`) and `make deny` (`cargo deny check`) — dependency/SAST (S05).
-7. **gitleaks** — a dedicated secret-scan job over the repository's **current state on every PR** (C03/N28); findings are fixed, not suppressed.
+7. **gitleaks** — a dedicated secret-scan hard-gate job over the repository's **full git history** on every PR (C03/N28); `actions/checkout` uses `fetch-depth: 0` and gitleaks runs `detect --source . --redact --verbose` (no `--no-git`); findings are fixed, not suppressed (S05).
 8. **Docker `ocr-native` build** — compiles vendored Tesseract/Leptonica, embeds eng+rus tessdata, and enforces the ≥ 85% coverage gate.
 
 The **line-coverage gate is ≥ 95% on the default (pure-Rust) build** and **≥ 85% on the Docker/CI `ocr-native` build**, both on a bare runner (no runtime OCR packages). Measured on the default build: **~97%** (comfortably ≥ 95%); the `ocr-native` build sits **~91%** (≥ 85%). (The vendored C++ build is slow on first compile — cache the compiled libraries / Docker builder layers between runs.)
@@ -616,20 +684,24 @@ Artifacts: coverage report; fail the build if the default-build 95% / `ocr-nativ
 
 ```toml
 [dependencies]
-rmcp = { version = "3.1.2", features = ["server", "transport-io"] }
-anydoc = "0.1.8"                 # whole-document fallback / word-formats / legacy .ppt
-pdf-render = "1.0.0-beta.17"     # pure-Rust PDF rasterizer
-pdf-inspector = "0.1.8"          # per-page PDF text + classification (PDF path)
+rmcp = { version = "3.12.0", features = ["server", "transport-io"] }
+anydoc = "0.2.5"                 # whole-document fallback / word-formats / legacy .ppt
+pdf-render = "=1.3.0"            # pure-Rust PDF rasterizer (pinned exact)
+pdf-inspector = "1.27.1"         # per-page PDF text + classification (PDF path)
 csv = "1.4"                      # streaming CSV
-calamine = "0.36"                # xls/xlsx
-zip = { version = "8.6", default-features = false }   # PPTX OOXML
-quick-xml = "0.41"               # slide XML parsing
+calamine = "0.39.0"              # xls/xlsx
+zip = { version = "9", default-features = false }   # PPTX OOXML
+quick-xml = "0.42"               # slide XML parsing
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
-base64 = "0.22"                  # decode optional `bytes` input
+base64 = "0.23"                  # decode optional `bytes` input
+libc = "0.2"                     # O_NOFOLLOW (TOCTOU-safe opens)
+sha2 = "0.11"                    # SHA-256 of embedded rus.traineddata
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 # optional, gated behind the `ocr-native` feature (default OFF):
-tesseract-rs = { version = "0.4.0", features = ["embed-tessdata"], optional = true }
+tesseract-rs = { version = "0.6.0", features = ["embed-tessdata"], optional = true }
 
 [dev-dependencies]
 tokio-test = "0.4"

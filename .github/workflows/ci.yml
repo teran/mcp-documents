@@ -17,7 +17,9 @@
 #   mutation   -> cargo mutants (cargo-mutants) — hard gate (C02)
 #   audit      -> cargo audit
 #   deny       -> cargo deny check
-# gitleaks is a dedicated secret-scan job over the current state (C03/N28).
+# gitleaks is a dedicated secret-scan hard-gate job over the full git history
+# (C03/N28); checkout uses fetch-depth: 0 and gitleaks runs without --no-git so
+# committed secrets in any commit are caught, not just the current working tree.
 # The ocr-native job builds/tests/measures coverage with --features ocr-native.
 #
 # The line-coverage gate is >=95% on the default build and >=85% on the
@@ -135,7 +137,8 @@ jobs:
         # or unexpectedly-changed model fails the build.
         run: |
           mkdir -p "$HOME/.tesseract-rs/tessdata"
-          curl -fL -o "$HOME/.tesseract-rs/tessdata/rus.traineddata" \
+          curl -fL --retry 3 --retry-all-errors --retry-delay 2 \
+            -o "$HOME/.tesseract-rs/tessdata/rus.traineddata" \
             "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_best@main/rus.traineddata"
           echo "b617eb6830ffabaaa795dd87ea7fd251adfe9cf0efe05eb9a2e8128b7728d6b6  $HOME/.tesseract-rs/tessdata/rus.traineddata" | sha256sum -c -
       - name: cargo build --release --features ocr-native
@@ -172,20 +175,26 @@ jobs:
         run: make deny
 
   gitleaks:
-    # Secret scan over the repository's CURRENT STATE (working tree) on every PR
-    # — a dedicated hard-gate job (C03/N28). We deliberately scan the current
-    # tree only (gitleaks --no-git, no git history) per project policy; findings
-    # are FIXED, not suppressed (S05). CI-only: gitleaks never runs at runtime.
+    # Secret scan over the repository's GIT HISTORY (committed content) on every
+    # PR — a dedicated hard-gate job (C03/N28). We scan the full git history
+    # (actions/checkout with fetch-depth: 0, gitleaks WITHOUT --no-git) so that
+    # secrets committed in any commit — past or present — are caught, not just
+    # the current working tree. Findings are FIXED, not suppressed (S05).
+    # CI-only: gitleaks never runs at runtime.
     name: gitleaks (secret scan)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Full history is required so gitleaks can scan committed content
+          # (C03/N28), not just the current working tree.
+          fetch-depth: 0
       - name: Install gitleaks
         run: |
           curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o /tmp/gitleaks.tar.gz
           tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
-      - name: Run gitleaks (current state, no history)
-        run: gitleaks detect --source . --no-git --redact --verbose
+      - name: Run gitleaks (full git history)
+        run: gitleaks detect --source . --redact --verbose
 
   docker-build:
     # Build the self-contained OCR image on every commit (PR + master) WITHOUT

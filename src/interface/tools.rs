@@ -165,9 +165,16 @@ pub fn text_result(text: impl Into<String>) -> CallToolResult {
 }
 
 /// Format a JSON-serializable payload as a successful tool result.
+///
+/// The value travels over the MCP-native structured transport (S15/N49): it is
+/// placed in `structuredContent` and a pretty-printed text copy is kept in
+/// `content` for clients that only consume text content (and for readability).
 pub fn json_result(value: impl serde::Serialize) -> CallToolResult {
+    let value = rmcp::serde_json::to_value(&value).unwrap_or_else(|_| rmcp::serde_json::json!({}));
     let text = rmcp::serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string());
-    CallToolResult::success(vec![ContentBlock::text(text)])
+    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+    result.structured_content = Some(value);
+    result
 }
 
 /// Turn a domain [`ExtractionError`] into a **tool-level** error result (the
@@ -195,6 +202,28 @@ mod tests {
         let r = json_result(rmcp::serde_json::json!({"a": 1}));
         assert_eq!(r.is_error, Some(false));
         assert!(r.content[0].as_text().is_some());
+    }
+
+    #[test]
+    fn json_result_populates_structured_content() {
+        // S15/N49: structured data travels on the native structuredContent
+        // transport, not just as an opaque text string.
+        let value = rmcp::serde_json::json!({"kind": "docx", "word_count": 3});
+        let r = json_result(value.clone());
+        let sc = r
+            .structured_content
+            .as_ref()
+            .expect("structured_content set");
+        assert_eq!(
+            sc, &value,
+            "structured_content must carry the full JSON value"
+        );
+        // The pretty-printed text block is retained for text-only clients.
+        let text = r.content[0].as_text().unwrap().text.clone();
+        assert!(
+            text.contains("\"kind\": \"docx\""),
+            "pretty text kept: {text}"
+        );
     }
 
     #[test]
