@@ -4,7 +4,7 @@
 #   * `make build-local` — default features (pure Rust, no C++/CMake needed).
 #   * `make build`       — full self-contained binary WITH OCR (`ocr-native`).
 #       Requires a C++ compiler + CMake + internet, and pre-provisioned
-#       `rus.traineddata` (see SPEC §4.3). Best run via Docker (see Dockerfile).
+#       `rus.traineddata` (see SPEC §4.3).
 
 # Rust/LLVM tools
 CARGO    := cargo

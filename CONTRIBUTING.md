@@ -21,7 +21,6 @@ cargo test
 # full OCR build (self-contained binary) — needs C++ + CMake + internet
 # and pre-provisioned rus.traineddata
 make build                     # TESSERACT_EMBED_LANGUAGES=eng,rus cargo build --release --features ocr-native
-docker build -t mcp-documents .  # or build via the multi-stage Dockerfile
 ```
 
 > **`ocr-native` prerequisite:** the crate only auto-downloads `eng`/`tur`

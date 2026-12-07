@@ -13,8 +13,7 @@ readme = "README.md"
 # Default build is fully pure-Rust: no C++ compiler / CMake / rus.traineddata
 # are needed to compile or test locally. The heavy OCR stack (vendored
 # Tesseract + Leptonica, embedded eng+rus tessdata) is gated behind the
-# `ocr-native` feature, which is OFF by default and enabled in the Docker/CI
-# build.
+# `ocr-native` feature, which is OFF by default and enabled in the CI build.
 [features]
 default = []
 # Enables `tesseract-rs` with `embed-tessdata`. Requires a C++ compiler + CMake
