@@ -39,7 +39,7 @@ use crate::domain::result::PageBitmap;
 /// or an unexpected upstream change), startup fails loudly instead of shipping
 /// an unexpected OCR model. Building with a different model (e.g. `tessdata_fast`)
 /// requires updating this constant and the download/verify steps in the
-/// Dockerfile / CI / Makefile.
+/// CI / Makefile (`make prepare-tessdata`).
 pub const RUS_TESSDATA_SHA256: &str =
     "b617eb6830ffabaaa795dd87ea7fd251adfe9cf0efe05eb9a2e8128b7728d6b6";
 

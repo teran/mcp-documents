@@ -40,9 +40,8 @@ The following controls bound that model:
 
 - **`ALLOW_ROOT_DIR`** (default `~/Documents` on Unix, `/` fallback when no home;
   `~` in the value is expanded) — every `path` is **canonicalized** (symlinks
-  resolved) and must fall within this root; paths outside it are rejected. The
-  container image sets `ALLOW_ROOT_DIR=/data`. Set it explicitly to narrow/widen
-  the read scope for your deployment.
+  resolved) and must fall within this root; paths outside it are rejected. Set it
+  explicitly to narrow/widen the read scope for your deployment.
 - **TOCTOU / symlink hardening** — path files are opened with **`O_NOFOLLOW`**
   and `fstat`'d on the same descriptor, so a terminal symlink or a file that
   changes between validation and read cannot bypass the size check / root gate.
@@ -70,10 +69,9 @@ on every push/PR. The full `ocr-native` build compiles vendored Tesseract and
 Leptonica from source and embeds `eng`+`rus` tessdata into a single
 self-contained binary; nothing is fetched or executed at runtime.
 
-Container base images are **pinned by digest**, and the downloaded
-`rus.traineddata` model is verified against a **pinned SHA-256** that is also
-baked into the binary and re-checked at startup — a tampered or unexpectedly
-changed model fails the build / startup instead of being shipped.
+The downloaded `rus.traineddata` model is verified against a **pinned SHA-256**
+that is also baked into the binary and re-checked at startup — a tampered or
+unexpectedly changed model fails the build / startup instead of being shipped.
 
 ## Supported versions
 

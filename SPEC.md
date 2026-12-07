@@ -54,7 +54,7 @@ PDF+OCR was the founding capability; multi-format support is now a natural exten
 
 ### 3.3 Deployment type (M06 Local)
 
-**Deployment type: Local (stdio-only)** — M06 Local. The server is launched as a stdio MCP server (default) or a standalone CLI; there is no HTTP transport and no `-mode http|stdio` flag (Local is effectively fixed to stdio). **Container image:** although a Docker image is built for deploying the stdio binary as a containerized service (`nobody`/UID 65534, `ALLOW_ROOT_DIR=/data`), this is a deployment convenience for a Local server — no remote HTTP use case exists; per B03/N17 this is a documented deviation (image for a stdio-only Local server).
+**Deployment type: Local (stdio-only)** — M06 Local. The server is launched as a stdio MCP server (default) or a standalone CLI; there is no HTTP transport and no `-mode http|stdio` flag (Local is effectively fixed to stdio). There is **no container image** — the binary is a Local (stdio-only) server run as a desktop process.
 
 ## 4. Library Choice
 
@@ -80,7 +80,7 @@ The MCP server must ship as a **single self-contained binary with ZERO runtime s
 
 - **Default build (pure Rust):** `rmcp`, `anydoc`, `pdf-inspector`, `pdf-render`, `csv`, `calamine`, `zip`, `quick-xml`, `tokio`, `serde`, `schemars` — compiles and tests locally with **no C++ toolchain**.
 - **With `--features ocr-native`:** enables `tesseract-rs` (`embed-tessdata`). The `TesseractOcrProvider` adapter is `#[cfg(feature="ocr-native")]`; when the feature is off, a `NoopOcrProvider` returns `ExtractionError::OcrUnavailable`, so the OCR routing compiles and behaves correctly in both configurations.
-- **Full OCR binary** is built in Docker/CI with the feature on (the Dockerfile sets `TESSERACT_EMBED_LANGUAGES=eng,rus`, pre-provisions `rus.traineddata`, and builds with `--features ocr-native`). See §4.2.4 / §12.
+- **Full OCR binary** is built in CI with the feature on (via `make build`: sets `TESSERACT_EMBED_LANGUAGES=eng,rus`, pre-provisions `rus.traineddata`, and builds with `--features ocr-native`). See §4.2.4 / §12.
 
 #### 4.2.1 Primary: `tesseract-rs` (embed-tessdata)
 
@@ -90,7 +90,7 @@ The MCP server must ship as a **single self-contained binary with ZERO runtime s
 - **Runtime init — gotcha:** `init_embedded("eng+rus")` does **NOT** work: the embedded tessdata map is keyed **per single language**, so a `"eng+rus"` lookup returns `None` → `InitError`. **Workaround (still zero external runtime deps):** at startup, materialize the embedded bytes (via `get_embedded_tessdata` / `embedded_languages`) into a **stable per-user cache dir**, then call `init(cache_dir, "eng+rus")`. The bytes come from the embedded binary, not disk/network, so the single-binary / zero-runtime-dep property is preserved.
 - **Startup cache (fast path):** the `.traineddata` files are treated as a **cache** — written **once** to a stable per-user dir (`$XDG_CACHE_HOME/mcp-documents/tessdata` → `~/.cache/mcp-documents/tessdata` → temp-dir fallback). On subsequent startups the provider only **size-checks** existing files (`metadata().len()` stat), rewriting only if a file is missing or its size differs. This makes server startup fast after the first run. Writes are **idempotent + self-healing** via the size check, so no lock is needed (safe under concurrent starts/tests).
 - **Concurrency:** `api.try_clone()` clones the API for **parallel OCR** — each worker OCRs its own cloned instance (see §9).
-- **tessdata variant & size:** the crate's `build.rs` downloads **`tessdata_best`** (hardcoded `.../tessdata_best/...` base URL) — the accurate LSTM variant. Measured sizes: `best` eng ≈ 15.4 MB / rus ≈ 15.3 MB (eng+rus ≈ 30.7 MB), vs `fast` eng ≈ 4.1 MB / rus ≈ 3.9 MB (eng+rus ≈ 8 MB). We ship **`tessdata_best`** for OCR accuracy (the Dockerfile provisions it); `tessdata_fast` is the smaller alternative (≈ 22 MB less) if binary size ever becomes critical.
+- **tessdata variant & size:** the crate's `build.rs` downloads **`tessdata_best`** (hardcoded `.../tessdata_best/...` base URL) — the accurate LSTM variant. Measured sizes: `best` eng ≈ 15.4 MB / rus ≈ 15.3 MB (eng+rus ≈ 30.7 MB), vs `fast` eng ≈ 4.1 MB / rus ≈ 3.9 MB (eng+rus ≈ 8 MB). We ship **`tessdata_best`** for OCR accuracy (`make prepare-tessdata` provisions it); `tessdata_fast` is the smaller alternative (≈ 22 MB less) if binary size ever becomes critical.
 - **Gotcha — `rus` is NOT auto-downloaded:** `build.rs` hardcodes the download list to `["eng", "tur"]`. `TESSERACT_EMBED_LANGUAGES` only selects which **already-downloaded** files to embed; it does **not** trigger downloads. Embedding `rus` therefore **silently fails** ("Language rus not found") unless `rus.traineddata` is physically present in the tesseract-rs tessdata cache dir **before** the build runs.
 
 #### 4.2.2 What we do NOT use
@@ -101,18 +101,18 @@ The MCP server must ship as a **single self-contained binary with ZERO runtime s
 
 The `OcrProvider` port keeps this decision swappable: swapping `TesseractOcrProvider` for another provider is a pure infrastructure-layer change.
 
-#### 4.2.3 Build tooling (Docker multi-stage)
+#### 4.2.3 Build tooling
 
-The env var and the `rus.traineddata` provisioning are easy to get wrong, so the build is performed in a **Docker multi-stage build**.
+The env var and the `rus.traineddata` provisioning are easy to get wrong, so the full OCR build is driven by **`make build`** (see the `Makefile` and §12):
 
-- **Builder stage:** a C++ compiler + CMake image; **pre-provision `rus.traineddata`** into the tesseract-rs tessdata cache dir (macOS: `~/Library/Application Support/tesseract-rs/tessdata/`, Linux: `~/.tesseract-rs/tessdata/`) — download it from a **pinned tessdata source** into that cache dir **before** `cargo build`; set `TESSERACT_EMBED_LANGUAGES=eng,rus`; run `cargo build --release --features ocr-native`.
-- **`rus.traineddata` download source:** GitHub raw can be flaky for downloading `rus.traineddata` at build time — the Docker builder should use a **mirror (e.g. jsdelivr)** or a **host copy** of the file instead.
-- **Runtime stage:** uses **`gcr.io/distroless/cc-debian13:nonroot`** (a base that **matches the builder's glibc/libstdc++ ABI**); **copy only the single self-contained binary**. Zero OCR/system packages are added, nothing shelled out, embedded `eng`+`rus` tessdata. The server runs as **`nobody` (UID 65534)** with a writable **`/cache`** directory (`XDG_CACHE_HOME=/cache`) for the materialized tessdata.
-- **ABI note:** the binary is **dynamically linked against glibc + libstdc++** (Tesseract/Leptonica are statically linked, but glibc/libstdc++ are dynamic). A Debian-13/trixie-built binary needs `GLIBC_2.38` / `GLIBCXX_3.4.31`, which `cc-debian12` (bookworm, glibc 2.36) lacks — hence the runtime base **must match the builder's Debian release** (`cc-debian13`). The `cc` variant (not `base`/`static`) is required because it bundles libstdc++ alongside glibc. A fully static binary would require a musl build, which is **out of scope for R1**.
+- **Build requirements:** a C++ compiler + CMake + internet (to compile the vendored Tesseract/Leptonica) and the env var `TESSERACT_EMBED_LANGUAGES=eng,rus`.
+- **`make prepare-tessdata`:** **pre-provisions `rus.traineddata`** into the tesseract-rs tessdata cache dir (macOS: `~/Library/Application Support/tesseract-rs/tessdata/`, Linux: `~/.tesseract-rs/tessdata/`) before `cargo build`. GitHub raw can be flaky, so it downloads from a **mirror (e.g. jsdelivr)** (or uses a host copy) and verifies `rus` against its pinned SHA-256.
+- **`make build`** runs `prepare-tessdata` then `cargo build --release --features ocr-native` with `TESSERACT_EMBED_LANGUAGES=eng,rus`, producing the single self-contained OCR binary.
+- **ABI note:** the binary is **dynamically linked against glibc + libstdc++** (Tesseract/Leptonica are statically linked, but glibc/libstdc++ are dynamic). A fully static binary would require a musl build, which is **out of scope for R1**. Because there is no container image, no runtime base-image ABI matching is required — the binary runs wherever glibc/libstdc++ are available.
 
 ### 4.3 PDF page → image renderer choice: `pdf_render` (finalized)
 
-The OCR engine consumes **bitmap images**, not PDFs, so the pipeline needs a PDF page → image renderer that is **pure Rust** (to keep the single self-contained binary). This was settled by a **Docker-based spike** (base `rust:1.97.1-trixie`) comparing `pdf_render` vs `rasterrocket`, both feeding `tesseract-rs` (eng+rus) on 5 real Russian scanned PDFs at 300 DPI.
+The OCR engine consumes **bitmap images**, not PDFs, so the pipeline needs a PDF page → image renderer that is **pure Rust** (to keep the single self-contained binary). This was settled by an early **build-time spike** comparing `pdf_render` vs `rasterrocket`, both feeding `tesseract-rs` (eng+rus) on 5 real Russian scanned PDFs at 300 DPI.
 
 #### 4.3.1 Result: `pdf_render` confirmed
 
@@ -214,9 +214,9 @@ mcp-documents/
 - The server ships as **one self-contained binary** (single file).
 - **OCR language data is embedded** into the binary via `tesseract-rs`'s `embed-tessdata` feature (`eng`+`rus`), so no external `tessdata` files are needed at runtime.
 - **Zero runtime OCR/system packages:** the OCR (`tesseract-rs` vendored compile) and render (pure-Rust rasterizer) stack statically links into the binary; no installed packages, no `TESSDATA_PREFIX`, no environment setup.
-- **Dynamic-linking caveat:** the binary is **not fully static** — it dynamically links glibc + libstdc++. The runtime base image must match the builder's glibc/libstdc++ ABI (the Dockerfile uses `gcr.io/distroless/cc-debian13:nonroot`, Debian 13/trixie — same release as the builder). A fully static (musl) build is out of scope for Round 1.
+- **Dynamic-linking caveat:** the binary is **not fully static** — it dynamically links glibc + libstdc++ (Tesseract/Leptonica are statically linked, but glibc/libstdc++ are dynamic). A fully static (musl) build is out of scope for Round 1.
 - **No external binary is ever invoked** — nothing is shelled out.
-- **Built via Docker multi-stage:** the builder compiles and pre-provisions `rus.traineddata`, and the runtime stage ships **only the binary**, running as `nobody` (UID 65534) with a writable `/cache`.
+- **Built via `make build`:** the build pre-provisions `rus.traineddata` and embeds `eng`+`rus` tessdata, producing **one self-contained binary**. There is no container image — the server is a Local (stdio-only) desktop process.
 
 ## 6. Domain Layer
 
@@ -537,7 +537,7 @@ The OCR engine is **vendored/compiled into the binary at build time** and the re
 
 ### 10.1 Trust model
 
-- **Path access:** treat `path` inputs as untrusted (MCP clients may be driven by untrusted prompts). The server **canonicalizes** every path (resolving symlinks and expanding a leading `~`) and **restricts reads to `ALLOW_ROOT_DIR`** (default `~/Documents` on Unix, `/` fallback when no home; the container sets `ALLOW_ROOT_DIR=/data`). Path files are opened with **`O_NOFOLLOW`** and `fstat`'d on the same descriptor, closing the check/read TOCTOU. This is an **arbitrary-file-read-by-design** boundary: an untrusted client (or one steered by prompt injection) can read any file within `ALLOW_ROOT_DIR` that the process user can read. The MCP client is assumed trusted.
+- **Path access:** treat `path` inputs as untrusted (MCP clients may be driven by untrusted prompts). The server **canonicalizes** every path (resolving symlinks and expanding a leading `~`) and **restricts reads to `ALLOW_ROOT_DIR`** (default `~/Documents` on Unix, `/` fallback when no home). Path files are opened with **`O_NOFOLLOW`** and `fstat`'d on the same descriptor, closing the check/read TOCTOU. This is an **arbitrary-file-read-by-design** boundary: an untrusted client (or one steered by prompt injection) can read any file within `ALLOW_ROOT_DIR` that the process user can read. The MCP client is assumed trusted.
 - **Size limits:** `MAX_INPUT_BYTES` (default 250 MiB) caps input size — enforced **before** base64 decode and before/while reading a path file. Exceeding → `ExtractionError::ResourceLimit` → tool-level error, never an OOM.
 - **Bytes mode:** prefer content-based detection over trusting a caller-supplied extension (extension is only a fallback for contentless formats like CSV).
 - **Encrypted files:** return `Encrypted` without attempting to bypass.
@@ -558,7 +558,7 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 | `OCR_CONCURRENCY` | CPU cores (`available_parallelism`) | Max PDF pages OCR'd in parallel per request (semaphore). |
 | `MAX_RETURN_CHARS` | `50_000_000` | Safety-net cap on the returned output size for all extractors (doc/docx/rtf `word_range`, ppt/pptx, csv, xls/xlsx). Exceeding → `ResourceLimit`. |
 | `MAX_DECOMPRESSED_BYTES` | `256 * 1024 * 1024` (256 MiB) | Cap on the decompressed size of a single archive member (e.g. a PPTX slide part) — guards against decompression bombs. Exceeding → `ResourceLimit`. |
-| `ALLOW_ROOT_DIR` | `~/Documents` (Unix; `/` fallback if no home) / system volume root (Windows) | Every `path` is canonicalized (leading `~` expanded) and must be within this root; paths outside are rejected. The container sets `ALLOW_ROOT_DIR=/data`. |
+| `ALLOW_ROOT_DIR` | `~/Documents` (Unix; `/` fallback if no home) / system volume root (Windows) | Every `path` is canonicalized (leading `~` expanded) and must be within this root; paths outside are rejected. |
 
 ### 10.3 Domain security audit (S14)
 
@@ -572,7 +572,7 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 | **Callers** | A **local stdio MCP client** (editor/agent host — assumed trusted, per §10.1), and the bundled **CLI** (`classify`/`extract` subcommands). Both hold the privilege of the process user; neither is a remote client. |
 | **External systems** | **None.** No upstream APIs, registries, datastores, or network egress from the core library. The only "external" surface is the **local filesystem** (`ALLOW_ROOT_DIR` + the tessdata cache dir) and the process's own CPU/memory for rendering/OCR. |
 | **Data** | Arbitrary user documents (PDF, doc/docx/rtf, xls/xlsx, ppt/pptx, csv, ODF/EPUB) read from `ALLOW_ROOT_DIR` or decoded from base64 `bytes`; plus OCR tessdata materialized to a per-user cache dir. |
-| **Transport / deployment** | **Local (stdio)** — M06 Local; no network reachability, no reverse proxy (TLS out of scope, S01 n/a). Deployment: desktop process and a Docker container running as `nobody` (UID 65534) with `ALLOW_ROOT_DIR=/data`, `XDG_CACHE_HOME=/cache`. |
+| **Transport / deployment** | **Local (stdio)** — M06 Local; no network reachability, no reverse proxy (TLS out of scope, S01 n/a). Deployment: a desktop process (stdio MCP server and/or CLI). |
 | **Language / runtime** | Rust (memory-safe, no GC, `tokio` async, `rmcp` MCP framework). Supply-chain surface (S13) = Cargo deps incl. `anydoc`, `pdf-inspector`, `pdf-render`, `tesseract-rs`, `calamine`, `zip`, `quick-xml`, `csv`; vendored Tesseract+Leptonica compiled at build time. |
 
 #### (b) Trust boundaries & domain threat model
@@ -663,7 +663,7 @@ cargo llvm-cov --features ocr-native --fail-under-lines 85   # ocr-native gate
 
 ## 12. CI
 
-A minimal CI pipeline runs on every PR/merge to the default branch. The **full OCR binary is built in a Docker multi-stage build** (builder pre-provisions `rus.traineddata` + sets `TESSERACT_EMBED_LANGUAGES=eng,rus` + `--features ocr-native`); the runtime and the coverage gate need **no system Tesseract**. The builder needs a C++ compiler + CMake + internet (to compile/download vendored Tesseract/Leptonica + tessdata) — CI does **not** install tesseract at runtime.
+A minimal CI pipeline runs on every PR/merge to the default branch. The **full OCR binary is built with `--features ocr-native`** (`cargo build --release --features ocr-native`; the release workflow uses `make build`), which pre-provisions `rus.traineddata` and sets `TESSERACT_EMBED_LANGUAGES=eng,rus`; the coverage gate needs **no system Tesseract**. The build needs a C++ compiler + CMake + internet (to compile/download vendored Tesseract/Leptonica + tessdata) — CI does **not** install tesseract at runtime.
 
 The pipeline **binds to the Makefile build-system interface (R07)** — jobs call `make <target>` rather than raw cargo commands — and runs:
 
@@ -674,9 +674,9 @@ The pipeline **binds to the Makefile build-system interface (R07)** — jobs cal
 5. `make mutation` — **`cargo-mutants` as a hard gate** (C02/N15), failing when the mutation score is below `MUTATION_SCORE` (default **80%**, matching the Go gremlins 80/80 convention; cargo-mutants has no built-in threshold, so the target parses its summary).
 6. `make audit` (`cargo audit`) and `make deny` (`cargo deny check`) — dependency/SAST (S05).
 7. **gitleaks** — a dedicated secret-scan hard-gate job over the repository's **full git history** on every PR (C03/N28); `actions/checkout` uses `fetch-depth: 0` and gitleaks runs `detect --source . --redact --verbose` (no `--no-git`); findings are fixed, not suppressed (S05).
-8. **Docker `ocr-native` build** — compiles vendored Tesseract/Leptonica, embeds eng+rus tessdata, and enforces the ≥ 85% coverage gate.
+8. **`ocr-native` build** — compiles vendored Tesseract/Leptonica (C++ + CMake), pre-provisions `rus.traineddata`, embeds eng+rus tessdata, and enforces the ≥ 85% coverage gate.
 
-The **line-coverage gate is ≥ 95% on the default (pure-Rust) build** and **≥ 85% on the Docker/CI `ocr-native` build**, both on a bare runner (no runtime OCR packages). Measured on the default build: **~97%** (comfortably ≥ 95%); the `ocr-native` build sits **~91%** (≥ 85%). (The vendored C++ build is slow on first compile — cache the compiled libraries / Docker builder layers between runs.)
+The **line-coverage gate is ≥ 95% on the default (pure-Rust) build** and **≥ 85% on the CI `ocr-native` build**, both on a bare runner (no runtime OCR packages). Measured on the default build: **~97%** (comfortably ≥ 95%); the `ocr-native` build sits **~91%** (≥ 85%). (The vendored C++ build is slow on first compile — cache the compiled libraries between runs.)
 
 Artifacts: coverage report; fail the build if the default-build 95% / `ocr-native` 85% line gate, the mutation gate, or the secret-scan gate is not met.
 
@@ -707,11 +707,11 @@ tesseract-rs = { version = "0.6.0", features = ["embed-tessdata"], optional = tr
 tokio-test = "0.4"
 ```
 
-**Feature gate:** `tesseract-rs` is an **optional dependency** enabled by the `ocr-native` feature (default OFF). The default build is fully pure-Rust and needs **no C++ toolchain**. The full OCR binary is built with `--features ocr-native` in Docker/CI.
+**Feature gate:** `tesseract-rs` is an **optional dependency** enabled by the `ocr-native` feature (default OFF). The default build is fully pure-Rust and needs **no C++ toolchain**. The full OCR binary is built with `--features ocr-native` in CI.
 
 **No runtime system prerequisites.** Runtime has zero OS packages: no `libtesseract`, no `libleptonica`, no `tessdata` files, no `TESSDATA_PREFIX`. **Build-time requirements for `ocr-native`** (NOT runtime, NOT default build): a C++ compiler (`gcc`/`clang`), **CMake**, and **internet access** (to download Tesseract/Leptonica sources + training data).
 
-**Build env var (required for `ocr-native`):** the build must set `TESSERACT_EMBED_LANGUAGES=eng,rus` (default is `eng,tur` — Russian is **not** included by default) and **pre-provision `rus.traineddata`** into the tesseract-rs tessdata cache dir before building (the crate only auto-downloads `eng`/`tur`). Use the provided **Docker multi-stage build** / `make build` so this is not forgotten. See §4.2.1/§4.2.3.
+**Build env var (required for `ocr-native`):** the build must set `TESSERACT_EMBED_LANGUAGES=eng,rus` (default is `eng,tur` — Russian is **not** included by default) and **pre-provision `rus.traineddata`** into the tesseract-rs tessdata cache dir before building (the crate only auto-downloads `eng`/`tur`). Use **`make build`** so this is not forgotten. See §4.2.1/§4.2.3.
 
 ## 14. Roadmap
 
@@ -724,8 +724,8 @@ tokio-test = "0.4"
 ## 15. Open Questions
 
 - **Renderer:** **DECIDED** — `pdf_render` is the chosen PDF page → image renderer (see §4.3); `rasterrocket` is rejected (native FreeType/OpenJPEG + broken crates.io), and `mupdf`/`pdfium-render` remain dropped. No longer open.
-- **`rus` embedding + Cyrillic accuracy:** **VERIFIED working** — the Docker build (`--features ocr-native`) embeds `eng`+`rus`, the cache-dir `init` workaround (with size-check fast path) works end-to-end, and a real scanned Russian receipt PDF produced correct Cyrillic OCR (~1356 chars). The `init_embedded("eng+rus")` gotcha remains documented (§4.2.1). OCR quality still depends on scan quality; the **`tessdata_best` vs `fast`** size/accuracy tradeoff remains (see below).
-- **Binary size / tessdata variant:** **DECIDED — ship `tessdata_best`** for OCR accuracy. The Dockerfile provisions `tessdata_best` (eng+rus ≈ 30.7 MB, ~22 MB over `fast`); the resulting single binary is ~50–72 MB, which is acceptable. `tessdata_fast` remains the smaller fallback (≈ 8 MB eng+rus) if binary size matters later (see §4.2.1).
+- **`rus` embedding + Cyrillic accuracy:** **VERIFIED working** — the `ocr-native` build (`--features ocr-native`) embeds `eng`+`rus`, the cache-dir `init` workaround (with size-check fast path) works end-to-end, and a real scanned Russian receipt PDF produced correct Cyrillic OCR (~1356 chars). The `init_embedded("eng+rus")` gotcha remains documented (§4.2.1). OCR quality still depends on scan quality; the **`tessdata_best` vs `fast`** size/accuracy tradeoff remains (see below).
+- **Binary size / tessdata variant:** **DECIDED — ship `tessdata_best`** for OCR accuracy. `make prepare-tessdata` provisions `tessdata_best` (eng+rus ≈ 30.7 MB, ~22 MB over `fast`); the resulting single binary is ~50–72 MB, which is acceptable. `tessdata_fast` remains the smaller fallback (≈ 8 MB eng+rus) if binary size matters later (see §4.2.1).
 - **OCR concurrency:** **IMPLEMENTED** — real bounded page-parallel OCR (semaphore sized to `OCR_CONCURRENCY` + `JoinSet` of `spawn_blocking` workers using `try_clone()`, capped by `OCR_MAX_PAGES`) in `PdfUseCase::ocr_pages_concurrently` (§7.2/§9). Minor remaining item: confirm clone-pool sizing (cores) vs the per-request-init fallback for production tuning.
 - **OCR image preparation:** exact page→image parameters (resolution ~300 DPI, grayscale via `pixmap.data_as_u8_slice()` → luma) — validated by the renderer spike.
 - **CLI vs MCP-only:** **DECIDED** — the binary ships **both**: MCP stdio server (default) and a standalone CLI (`classify`/`extract`/`serve`), dispatched in `main.rs` (see §8.4). No longer open.
