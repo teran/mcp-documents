@@ -112,9 +112,12 @@ jobs:
     # The full OCR build. Compiles vendored Tesseract + Leptonica (needs a C++
     # toolchain + CMake) and embeds eng+rus tessdata. The crate only
     # auto-downloads eng/tur, so `rus.traineddata` must be pre-provisioned into
-    # the tesseract-rs tessdata cache dir before building (same approach and
-    # jsdelivr mirror as `make prepare-tessdata`). The >=85% coverage gate also
-    # runs on this build.
+    # the tesseract-rs tessdata cache dir before building. This job binds to the
+    # make interface (R07): `make build-ocr` depends on `prepare-tessdata`, which
+    # provisions eng+rus from the jsdelivr mirror and verifies the pinned rus
+    # SHA-256 (supply-chain guard) — so no manual curl provisioning is needed
+    # here; `curl` is still installed by the build-tools step for that download.
+    # The >=85% coverage gate also runs on this build.
     name: build + test + coverage (ocr-native)
     runs-on: ubuntu-latest
     env:
@@ -125,29 +128,18 @@ jobs:
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
-      - name: Install build tools (C++ + CMake) and provisioning helpers
+      - name: Install build tools (C++ + CMake + curl)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake curl
-      - name: Provision rus.traineddata for tesseract-rs
-        # tesseract-rs cache dir on Linux is ~/.tesseract-rs/tessdata. Only `rus`
-        # needs manual provisioning (`eng` is auto-downloaded by the crate). The
-        # SHA-256 matches RUS_TESSDATA_SHA256 (supply-chain guard) — a tampered
-        # or unexpectedly-changed model fails the build.
-        run: |
-          mkdir -p "$HOME/.tesseract-rs/tessdata"
-          curl -fL --retry 3 --retry-all-errors --retry-delay 2 \
-            -o "$HOME/.tesseract-rs/tessdata/rus.traineddata" \
-            "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_best@main/rus.traineddata"
-          echo "b617eb6830ffabaaa795dd87ea7fd251adfe9cf0efe05eb9a2e8128b7728d6b6  $HOME/.tesseract-rs/tessdata/rus.traineddata" | sha256sum -c -
-      - name: cargo build --release --features ocr-native
-        run: cargo build --release --features ocr-native
-      - name: cargo test --features ocr-native
-        run: cargo test --features ocr-native
+      - name: make build-ocr
+        run: make build-ocr
+      - name: make test-ocr
+        run: make test-ocr
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
-      - name: cargo llvm-cov --features ocr-native --fail-under-lines 85
-        run: cargo llvm-cov --features ocr-native --fail-under-lines 85
+      - name: make coverage-ocr
+        run: make coverage-ocr
 
   audit:
     name: audit (cargo-audit)

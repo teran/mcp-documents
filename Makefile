@@ -28,7 +28,7 @@ endif
 TESSDATA_MIRROR := https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_best@main
 TESSDATA_LANGS  := eng rus
 
-.PHONY: build build-local prepare-tessdata test coverage fmt fmt-check lint check-ocr check mutation audit deny build-release
+.PHONY: build build-ocr build-local prepare-tessdata test test-ocr coverage coverage-ocr fmt fmt-check lint check-ocr check mutation audit deny build-release
 
 ## Ensure eng.traineddata + rus.traineddata exist in the tesseract-rs cache dir
 ## (download them from a mirror if missing). Required before any `ocr-native`
@@ -52,6 +52,12 @@ prepare-tessdata:
 build: prepare-tessdata
 	TESSERACT_EMBED_LANGUAGES=$(EMBED_LANGS) $(CARGO) build --release --features ocr-native
 
+## OCR build via the standard make interface (N31). Mirrors `build` (depends on
+## prepare-tessdata so eng+rus is provisioned and rus is SHA-256 verified) but
+## is the target the `ocr-native` CI job binds to.
+build-ocr: prepare-tessdata
+	TESSERACT_EMBED_LANGUAGES=$(EMBED_LANGS) $(CARGO) build --release --features ocr-native
+
 ## Local build with default features (pure Rust, no OCR).
 build-local:
 	$(CARGO) build
@@ -60,10 +66,19 @@ build-local:
 test:
 	$(CARGO) test
 
+## Run all tests with the OCR feature enabled (N31).
+test-ocr:
+	TESSERACT_EMBED_LANGUAGES=$(EMBED_LANGS) $(CARGO) test --features ocr-native
+
 ## Line coverage (≥ 95% target on the default build) via cargo-llvm-cov.
 coverage:
 	$(CARGO) llvm-cov --html
 	$(CARGO) llvm-cov --fail-under-lines 95
+
+## Line coverage (≥ 85% target on the ocr-native build) via cargo-llvm-cov.
+coverage-ocr:
+	TESSERACT_EMBED_LANGUAGES=$(EMBED_LANGS) $(CARGO) llvm-cov --features ocr-native --html
+	TESSERACT_EMBED_LANGUAGES=$(EMBED_LANGS) $(CARGO) llvm-cov --features ocr-native --fail-under-lines 85
 
 ## Format source.
 fmt:
