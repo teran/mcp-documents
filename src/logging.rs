@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tracing_subscriber::EnvFilter;
 
-use crate::config::{LogFormat, log_filename, log_format, log_level};
+use crate::config::{log_filename, log_format, log_level, LogFormat};
 
 /// Monotonic per-process counter used to generate `request_id` values (L09).
 /// A simple counter is sufficient for a single-process stdio server; no uuid
@@ -167,7 +167,21 @@ mod tests {
         }
     }
 
-    fn with_capture(f: impl FnOnce(Arc<Mutex<Vec<u8>>>)) -> String {
+    /// Force-register every production callsite (`banner`, `log_tool_call_start`,
+    /// `log_tool_call_end`, `log_tool_surface`) under a real (scoped) subscriber
+    /// so none is ever first-registered against `Dispatch::none()` — which would
+    /// cache its `Interest` as `never()` and cause later `with_default` captures
+    /// to silently drop those events (a `tracing` callsite-interest race).
+    static WARMUP: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
+        let _ = raw_capture(|_| {
+            banner();
+            log_tool_call_start("warmup", "{}", "STDIO", 1);
+            log_tool_call_end("warmup", "{}", "STDIO", 1, 0, "ok");
+            log_tool_surface(&[("warmup".to_string(), "W".to_string())]);
+        });
+    });
+
+    fn raw_capture(f: impl FnOnce(Arc<Mutex<Vec<u8>>>)) -> String {
         let buf = Arc::new(Mutex::new(Vec::new()));
         let value = buf.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -176,6 +190,11 @@ mod tests {
             .finish();
         tracing::subscriber::with_default(subscriber, || f(buf.clone()));
         String::from_utf8(buf.lock().unwrap().clone()).unwrap()
+    }
+
+    fn with_capture(f: impl FnOnce(Arc<Mutex<Vec<u8>>>)) -> String {
+        std::sync::LazyLock::force(&WARMUP);
+        raw_capture(f)
     }
 
     fn lock() -> std::sync::MutexGuard<'static, ()> {
