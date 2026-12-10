@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tracing_subscriber::EnvFilter;
 
-use crate::config::{log_filename, log_format, log_level, LogFormat};
+use crate::config::{LogFormat, log_filename, log_format, log_level};
 
 /// Monotonic per-process counter used to generate `request_id` values (L09).
 /// A simple counter is sufficient for a single-process stdio server; no uuid
