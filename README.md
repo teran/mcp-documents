@@ -235,6 +235,9 @@ All settings have safe defaults and no framework prefix. They are read at call t
 | `MAX_RETURN_CHARS` | `50_000_000` | Safety-net cap on the returned size of an extraction (doc/docx/rtf `word_range`, ppt/pptx, csv, xls/xlsx). Exceeding → `ResourceLimit`. |
 | `MAX_DECOMPRESSED_BYTES` | `256 * 1024 * 1024` (256 MiB) | Cap on the decompressed size of a single archive member (e.g. a PPTX slide part) — guards against decompression bombs. Exceeding → `ResourceLimit`. |
 | `ALLOW_ROOT_DIR` | `~/Documents` (Unix; `/` fallback if no home) | Every `path` is canonicalized (leading `~` expanded) and must be within this root; paths outside are rejected. |
+| `LOG_LEVEL` | *(unset)* | Enables logging and sets the level (e.g. `info`, `debug`). Unset ⇒ logging disabled (stdio writes to a file). |
+| `LOG_FILENAME` | `mcp-documents.log` | Log file path (stdio writes to a **file**, never stdout); the file is created with mode `0600`. |
+| `LOG_FORMAT` | `text` | Log format: `text` (default) or `json`. |
 
 ---
 

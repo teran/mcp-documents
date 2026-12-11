@@ -56,6 +56,12 @@ PDF+OCR was the founding capability; multi-format support is now a natural exten
 
 **Deployment type: Local (stdio-only)** — M06 Local. The server is launched as a stdio MCP server (default) or a standalone CLI; there is no HTTP transport and no `-mode http|stdio` flag (Local is effectively fixed to stdio). There is **no container image** — the binary is a Local (stdio-only) server run as a desktop process.
 
+### 3.4 Transports & Auth decisions (M02/M03)
+
+**Transport (M02):** **STDIO**, selected based on the task. This is a **Local (stdio-only)** server (M06): the only consumers are a local MCP client (editor / agent host) and the bundled CLI, both running on the same machine as a desktop process. There is no remote client, no network listener, and no cross-host concurrency, so an HTTP/SSE transport would add a network attack surface with no benefit. `rmcp`'s stdio transport is used; no HTTP flavour applies. There is no `-mode http|stdio` flag — Local is effectively fixed to stdio (§3.3).
+
+**OAuth2 (M03):** **not used** — the server talks to **no external / upstream system** (no APIs, registries, or datastores; the only "external" surface is the local filesystem via `ALLOW_ROOT_DIR`). OAuth2 is meaningful only when granting delegated access to an upstream API that supports OAuth2-for-API; no such upstream exists here, so there is no OAuth2 flow, no tokens, and no credential handling. Access control is the filesystem scoping of `ALLOW_ROOT_DIR` plus the process user's OS permissions (S04, §10.1).
+
 ## 4. Library Choice
 
 ### 4.1 PDF engine: `pdf-inspector` (used directly)
@@ -559,6 +565,9 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 | `MAX_RETURN_CHARS` | `50_000_000` | Safety-net cap on the returned output size for all extractors (doc/docx/rtf `word_range`, ppt/pptx, csv, xls/xlsx). Exceeding → `ResourceLimit`. |
 | `MAX_DECOMPRESSED_BYTES` | `256 * 1024 * 1024` (256 MiB) | Cap on the decompressed size of a single archive member (e.g. a PPTX slide part) — guards against decompression bombs. Exceeding → `ResourceLimit`. |
 | `ALLOW_ROOT_DIR` | `~/Documents` (Unix; `/` fallback if no home) / system volume root (Windows) | Every `path` is canonicalized (leading `~` expanded) and must be within this root; paths outside are rejected. |
+| `LOG_LEVEL` | *(unset)* | Enables logging and sets the level (e.g. `info`, `debug`). **Unset ⇒ logging disabled** (stdio → file, L02); when set, the B05 banner is the first line (L06) and per-tool access logs are emitted (L08). |
+| `LOG_FILENAME` | `mcp-documents.log` | Log file path (stdio mode writes to a file, never stdout, L01); the file is created with mode `0600` (L01). Overridable via `LOG_FILENAME` (L03). |
+| `LOG_FORMAT` | `text` | Log format: `text` (default, full timestamp) or `json` (structured JSON lines) (L04). |
 
 ### 10.3 Domain security audit (S14)
 
@@ -624,9 +633,27 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 - [x] Filesystem access scoped per S04 + extended (D1/D2/D11).
 - [x] Audit produced by the `security` agent and embedded verbatim (S14, absence = N38).
 
+### 10.4 Logging (L01–L11)
+
+This is a **Local (stdio-only)** server, so logging follows the **stdio** transport rules (L01): logs go to a **file**, never to stdout (reserved for the MCP JSON-RPC protocol). Implemented in `src/logging.rs`; the env vars are in §10.2.
+
+- **L01 (channel):** stdio → **file** (`LOG_FILENAME`), opened/created with mode `0600` (never world-readable); nothing is written to stdout.
+- **L02 (enablement):** logging is **enabled only when `LOG_LEVEL` is set**; unset ⇒ disabled (no `tracing` subscriber installed, so all `tracing::info!` calls are no-ops). There is no HTTP mode.
+- **L03 (path):** overridable via `LOG_FILENAME` (default `mcp-documents.log`).
+- **L04 (format):** default `text` (full timestamp); `LOG_FORMAT=json` switches to structured JSON lines.
+- **L05 (no secrets):** secrets/credentials never logged — tool args are redacted (`redacted_args` logs `path` + `bytes_present`/`bytes_len`, never the base64 content) (§8.2, S02).
+- **L06 (banner first):** when logging is enabled, the **B05 banner** (`Starting mcp-documents/<version> ...`) is the **first** line written to the log file.
+- **L07 (SDK logger):** installing a global `tracing` subscriber also captures `rmcp`'s own SDK events (`rmcp` uses `tracing`), so SDK events are visible in the server log.
+- **L08 (access log):** every `tools/call` emits an `info`-level access-log line (start + end) with `tool`, redacted `args`, `source` (`STDIO`), `duration_ms`, `outcome` (`ok`/`error`) and `request_id` — visible whenever logging is enabled (no `debug` gate).
+- **L09 (correlation):** a per-request `request_id` (monotonic counter) is generated and threaded on every access-log line.
+- **L10 (startup tool surface):** at startup — local wiring only, after the banner, making **no outbound request** (A02) — the server logs the complete registered tool surface, i.e. the exact set of tools returned by `tools/list`, by `name`/`title` (`log_tool_surface`, §8.1).
+- **L11 (`always_present`):** every logged tool carries `always_present: true` — all 19 tools are **static**; there are **no dynamic tools**.
+
 ## 11. Testing & Coverage Strategy (default ≥ 95%; `ocr-native` ≥ 85%)
 
 The coverage goal is achieved by testing each layer at the right level. The suite runs in **both configurations**: the default (pure-Rust, `NoopOcrProvider`) build targets **≥ 95%** line coverage, and the full `ocr-native` build (real `TesseractOcrProvider`) targets **≥ 85%** (the heavier OCR path has a smaller dedicated surface).
+
+**TDD workflow (T01):** all fixes and features are developed test-first with an **isolated context per role** — **@qa** writes the tests, **@developer** writes the implementation. Tests for the domain and application layers use in-memory fake/stub ports (no real OCR / render / filesystem), per §11.1 below.
 
 ### 11.1 Unit tests (domain + application)
 
