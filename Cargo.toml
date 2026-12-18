@@ -41,7 +41,7 @@ csv = "1.4"
 # Reading .xls/.xlsx workbooks (sheet listing + sheet/row extraction).
 # 0.39.0 fixes RUSTSEC-2026-0628 (panic + unbounded allocation in the CFB/OLE2
 # parser); also adds worksheet_style()/workbook_properties() (additive).
-calamine = "0.39.0"
+calamine = "0.40.0"
 # Reading PPTX slide parts (OOXML zip members) for slide count + ranges.
 # Version 9 is required to stay clear of RUSTSEC-2026-0367/0368/0369 (the
 # vulnerable SUID/symlink extraction bugs in the `zip` < 9 extraction API).
