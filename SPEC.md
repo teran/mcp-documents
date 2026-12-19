@@ -123,7 +123,7 @@ The OCR engine consumes **bitmap images**, not PDFs, so the pipeline needs a PDF
 #### 4.3.1 Result: `pdf_render` confirmed
 
 - Both succeeded on all PDFs and Cyrillic came through in both, but **`pdf_render` was cleaner**: it read a small-font receipt correctly that `rasterrocket` garbled (`Чек 1`: pdf_render read "Яндекс … Итого 97.00 Р", rasterrocket produced garbage), and it kept Latin/Cyrillic word shapes intact where `rasterrocket` mangled them.
-- **`pdf-render` is pure Rust** (pdf-interpret + skrifa + ttf-parser + image/png + vello_cpu), statically linkable into a single binary, with **no native/-sys deps**. Version used: `=1.3.0` (pinned exact).
+- **`pdf-render` is pure Rust** (pdf-interpret + skrifa + ttf-parser + image/png + vello_cpu), statically linkable into a single binary, with **no native/-sys deps**. Version used: `=2.0.2` (pinned exact).
 - **`rasterrocket` is REJECTED:** it is **not** pure Rust / not single-binary — it pulls `freetype-rs` (system FreeType via pkg-config) and `openjpeg-sys`; `ldd` shows it dynamically links `libfreetype.so.6`. Also its crates.io release is broken (sub-crate `rasterrocket-color` versions yanked → resolution fails; only the git workspace works). This violates the single-self-contained-static-binary / zero-runtime-system-deps requirement.
 - **`mupdf` (AGPL) and `pdfium-render` (needs a pdfium binary at runtime)** remain **dropped** for the same reason.
 
@@ -713,7 +713,7 @@ Artifacts: coverage report; fail the build if the default-build 95% / `ocr-nativ
 [dependencies]
 rmcp = { version = "3.12.0", features = ["server", "transport-io"] }
 anydoc = "0.2.5"                 # whole-document fallback / word-formats / legacy .ppt
-pdf-render = "=1.3.0"            # pure-Rust PDF rasterizer (pinned exact)
+pdf-render = "=2.0.2"            # pure-Rust PDF rasterizer (pinned exact)
 pdf-inspector = "1.27.1"         # per-page PDF text + classification (PDF path)
 csv = "1.4"                      # streaming CSV
 calamine = "0.39.0"              # xls/xlsx
