@@ -23,6 +23,8 @@ pub enum ExtractionError {
     Io(String),
     /// A scanned/image page needs OCR but no OCR provider is configured.
     OcrUnavailable(String),
+    /// A document-generation / serialization failure in the write path.
+    Write(String),
     /// An unexpected / invariant violation.
     Internal(String),
 }
@@ -38,6 +40,7 @@ impl ExtractionError {
             ExtractionError::MissingPart(_) => "missingPart",
             ExtractionError::Io(_) => "io",
             ExtractionError::OcrUnavailable(_) => "ocrUnavailable",
+            ExtractionError::Write(_) => "write",
             ExtractionError::Internal(_) => "internal",
         }
     }
@@ -57,6 +60,7 @@ impl std::fmt::Display for ExtractionError {
             ExtractionError::MissingPart(part) => write!(f, "missing required part: {part}"),
             ExtractionError::Io(e) => write!(f, "io error: {e}"),
             ExtractionError::OcrUnavailable(msg) => write!(f, "OCR unavailable: {msg}"),
+            ExtractionError::Write(msg) => write!(f, "write error: {msg}"),
             ExtractionError::Internal(msg) => write!(f, "internal error: {msg}"),
         }
     }
@@ -89,6 +93,7 @@ mod tests {
             ExtractionError::OcrUnavailable("x".into()).code(),
             "ocrUnavailable"
         );
+        assert_eq!(ExtractionError::Write("x".into()).code(), "write");
         assert_eq!(ExtractionError::Internal("x".into()).code(), "internal");
     }
 
@@ -130,6 +135,7 @@ mod tests {
                 ExtractionError::OcrUnavailable("o".into()),
                 "OCR unavailable: o",
             ),
+            (ExtractionError::Write("w".into()), "write error: w"),
             (ExtractionError::Internal("n".into()), "internal error: n"),
         ];
         for (err, expected) in cases {

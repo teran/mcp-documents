@@ -71,6 +71,13 @@ pub fn map_csv_io_error(e: std::io::Error) -> ExtractionError {
     ExtractionError::Io(e.to_string())
 }
 
+/// Map a document-writer serialization/pack error onto a domain error. The
+/// overwrite-refusal and output-size-overflow cases are handled inline in
+/// `file_writer.rs`/`create_document.rs` (`Io` / `ResourceLimit`).
+pub fn map_write_error(e: impl std::fmt::Display) -> ExtractionError {
+    ExtractionError::Write(e.to_string())
+}
+
 /// Map a `zip::result::ZipError` (reading PPTX slide parts) onto a domain error.
 pub fn map_zip_error(e: zip::result::ZipError) -> ExtractionError {
     use zip::result::ZipError;
@@ -236,5 +243,12 @@ mod tests {
             err.to_string(),
             "malformed document: unsupported OOXML archive"
         );
+    }
+
+    #[test]
+    fn maps_write_error() {
+        let err = map_write_error("pack failed");
+        assert!(matches!(err, ExtractionError::Write(_)));
+        assert_eq!(err.to_string(), "write error: pack failed");
     }
 }

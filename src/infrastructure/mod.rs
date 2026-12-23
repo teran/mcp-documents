@@ -11,12 +11,14 @@ pub mod anydoc_extractor;
 pub mod csv;
 pub mod error_map;
 pub mod file_reader;
+pub mod file_writer;
 pub mod pdf_renderer;
 pub mod pdf_text;
 pub mod presentation;
 pub mod spreadsheet;
 pub mod table;
 pub mod text_doc;
+pub mod write;
 
 #[cfg(not(feature = "ocr-native"))]
 pub mod noop_ocr;
@@ -26,11 +28,15 @@ pub mod tesseract_ocr;
 pub use anydoc_extractor::AnyDocExtractor;
 pub use csv::CsvStreamReader;
 pub use file_reader::{canonicalize_within_root, read_file, read_source_bytes, validate_source};
+pub use file_writer::{
+    canonicalize_within_write_dir, validate_write_destination, write_bytes_atomic,
+};
 pub use pdf_renderer::PdfRenderer;
 pub use pdf_text::PdfTextSourceAdapter;
 pub use presentation::AnyDocPresentationReader;
 pub use spreadsheet::CalamineSpreadsheetReader;
 pub use text_doc::AnyDocTextReader;
+pub use write::{DocxWriter, make_writer};
 
 #[cfg(not(feature = "ocr-native"))]
 pub use noop_ocr::make_ocr;

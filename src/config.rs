@@ -31,6 +31,9 @@ pub const DEFAULT_MAX_RETURN_CHARS: usize = 50_000_000;
 /// Default maximum decompressed bytes for a single archive member (256 MiB).
 pub const DEFAULT_MAX_DECOMPRESSED_BYTES: usize = 256 * 1024 * 1024;
 
+/// Default maximum generated output size in bytes (250 MiB).
+pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 250 * 1024 * 1024;
+
 /// Default log file name when `LOG_FILENAME` is unset.
 pub const DEFAULT_LOG_FILENAME: &str = "mcp-documents.log";
 
@@ -115,6 +118,12 @@ pub fn max_decompressed_bytes() -> usize {
     env_usize("MAX_DECOMPRESSED_BYTES", DEFAULT_MAX_DECOMPRESSED_BYTES)
 }
 
+/// Read `MAX_OUTPUT_BYTES` (bytes), defaulting to 250 MiB. Cap on generated
+/// file size in the write path → `ResourceLimit`.
+pub fn max_output_bytes() -> usize {
+    env_usize("MAX_OUTPUT_BYTES", DEFAULT_MAX_OUTPUT_BYTES)
+}
+
 /// The user's home directory, from `$HOME` (Unix) or `USERPROFILE` (Windows).
 fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -190,6 +199,39 @@ pub fn allowroot() -> PathBuf {
         .into_iter()
         .next()
         .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Parse a comma/semicolon-separated root list from an env var (each entry
+/// `~`-expanded). Returns `None` when the var is unset or empty.
+fn parse_roots_env(key: &str) -> Option<Vec<PathBuf>> {
+    let raw = std::env::var(key).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(
+        trimmed
+            .split([';', ','])
+            .map(|s| expand_tilde(s.trim()))
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect(),
+    )
+}
+
+/// Read `ALLOW_WRITE_DIR`, falling back to an **explicitly-set** `ALLOW_ROOT_DIR`
+/// when unset.
+///
+/// Returns `None` (writes **fail closed**) when neither is explicitly set —
+/// writes never default to `/` or to the implicit `~/Documents` fallback of
+/// [`allowroots`]. Every create `path` is canonicalized and must be within one
+/// of these roots.
+pub fn allowwrite_roots() -> Option<Vec<PathBuf>> {
+    parse_roots_env("ALLOW_WRITE_DIR").or_else(|| parse_roots_env("ALLOW_ROOT_DIR"))
+}
+
+/// The primary `ALLOW_WRITE_DIR`, if any (see [`allowwrite_roots`]).
+pub fn allowwrite_root() -> Option<PathBuf> {
+    allowwrite_roots().and_then(|r| r.into_iter().next())
 }
 
 /// Parse a `usize` from the given env var, falling back to `default` on
@@ -409,6 +451,53 @@ mod tests {
 
         std::fs::remove_dir_all(&home).unwrap();
         remove_var("HOME");
+        remove_var("ALLOW_ROOT_DIR");
+    }
+
+    #[test]
+    fn default_output_bytes_literal() {
+        // Literal assertion so a mutated constant cannot hide behind a
+        // self-referential check.
+        assert_eq!(DEFAULT_MAX_OUTPUT_BYTES, 262_144_000); // 250 MiB
+    }
+
+    #[test]
+    fn max_output_bytes_default_and_parse() {
+        let _g = lock();
+        remove_var("MAX_OUTPUT_BYTES");
+        assert_eq!(max_output_bytes(), DEFAULT_MAX_OUTPUT_BYTES);
+        set_var("MAX_OUTPUT_BYTES", "2048");
+        assert_eq!(max_output_bytes(), 2048);
+        remove_var("MAX_OUTPUT_BYTES");
+    }
+
+    #[test]
+    fn allowwrite_roots_fail_closed_when_unset() {
+        let _g = lock();
+        remove_var("ALLOW_WRITE_DIR");
+        remove_var("ALLOW_ROOT_DIR");
+        assert_eq!(allowwrite_roots(), None);
+        assert_eq!(allowwrite_root(), None);
+    }
+
+    #[test]
+    fn allowwrite_falls_back_to_explicit_allow_root_dir() {
+        let _g = lock();
+        remove_var("ALLOW_WRITE_DIR");
+        set_var("ALLOW_ROOT_DIR", "/a,/b");
+        let roots = allowwrite_roots().unwrap();
+        assert_eq!(roots, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
+        remove_var("ALLOW_ROOT_DIR");
+    }
+
+    #[test]
+    fn allowwrite_own_value_preferred_over_root_dir() {
+        let _g = lock();
+        set_var("ALLOW_WRITE_DIR", "/w");
+        set_var("ALLOW_ROOT_DIR", "/a");
+        let roots = allowwrite_roots().unwrap();
+        assert_eq!(roots, vec![PathBuf::from("/w")]);
+        remove_var("ALLOW_WRITE_DIR");
         remove_var("ALLOW_ROOT_DIR");
     }
 }

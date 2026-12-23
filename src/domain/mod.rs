@@ -10,6 +10,7 @@ pub mod meta;
 pub mod ports;
 pub mod ranges;
 pub mod result;
+pub mod write;
 
 pub use document::{Classification, DocumentKind, PageClassification, PdfType};
 pub use error::ExtractionError;
@@ -19,3 +20,4 @@ pub use ports::{
     SpreadsheetReader, TextDocumentReader,
 };
 pub use result::{ExtractedPage, ExtractionResult, PageBitmap, PageSource, Source};
+pub use write::{DocumentContent, DocumentSpec, DocumentWriter, WriteOptions};

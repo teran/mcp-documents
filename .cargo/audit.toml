@@ -2,12 +2,33 @@
 # `.cargo/audit.toml`; cargo-audit 0.22+ discovers `./.cargo/audit.toml` first,
 # then `~/.cargo/audit.toml` — it does NOT read a repo-root `audit.toml`).
 #
-# As of the 2026-12 dependency refresh there is nothing to ignore: the zip 8.6.0
-# advisories (RUSTSEC-2026-0367/0368/0369/0429) are gone because anydoc,
-# pdf-inspector, rmcp and tesseract-rs no longer pin zip 8.6.0 (single zip 9.9.0
-# in the tree); url 2.5.9 fixes RUSTSEC-2026-0592; calamine 0.39.0 fixes
+# As of the 2026-12 dependency refresh: the zip 8.6.0 advisories
+# (RUSTSEC-2026-0367/0368/0369/0429/0545/0546/0547/0548) were resolved by
+# moving anydoc, pdf-inspector, rmcp and tesseract-rs off zip 8.6.0 (single zip
+# 9.10.0 in the tree); url 2.5.9 fixes RUSTSEC-2026-0592; calamine 0.40.0 fixes
 # RUSTSEC-2026-0628; and the yanked pin-project-lite 0.2.17 moved to 0.2.19.
-# `cargo audit` must exit 0 with no ignores.
+#
+# EXCEPTION (mirrors deny.toml): `docx-rs 0.4.22` (SPEC §16.5 docx writer)
+# transitively pulls `zip ^8.6.0`, and no newer docx-rs relaxes that (0.4.22 is
+# the latest). All eight advisories target zip's *extraction* APIs (`ZipArchive::
+# extract`, `ZipStreamReader::extract`) which apply SUID bits / create symlinks /
+# process symlinked entries / over-allocate from untrusted archives. Our write
+# path (`DocxWriter::pack`) uses only `zip::ZipWriter` (writing a fresh in-memory
+# archive) and `ZipArchive` central-directory reads of the *generated* bytes; we
+# never call the vulnerable `extract` functions on untrusted input (the existing
+# PPTX reader in `presentation.rs` uses the separate zip 9.10.0 and is
+# unaffected). There is no fixed upgrade (`docx-rs` hard-constrains `zip =
+# "^8.6.0"`), so these are reviewed-and-accepted. Re-verify on the next docx-rs
+# bump.
 
 [advisories]
-ignore = []
+ignore = [
+  "RUSTSEC-2026-0367",
+  "RUSTSEC-2026-0368",
+  "RUSTSEC-2026-0369",
+  "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545",
+  "RUSTSEC-2026-0546",
+  "RUSTSEC-2026-0547",
+  "RUSTSEC-2026-0548",
+]

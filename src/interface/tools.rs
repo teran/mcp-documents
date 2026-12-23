@@ -130,6 +130,41 @@ source_params! {
     }
 }
 
+/// Common params for the `*_create` tools: destination `path` (within
+/// `ALLOW_WRITE_DIR`), the content, optional title/author metadata and an
+/// `overwrite` flag.
+macro_rules! create_params {
+    ($(#[$meta:meta])* $name:ident { $($extra:tt)* }) => {
+        $(#[$meta])*
+        #[derive(Debug, rmcp::serde::Deserialize, rmcp::schemars::JsonSchema)]
+        pub struct $name {
+            /// Destination path within ALLOW_WRITE_DIR.
+            pub path: String,
+            /// Content to generate (Markdown prose for docx_create).
+            pub content: String,
+            /// Optional document title metadata.
+            #[serde(default)]
+            #[schemars(description = "Optional document title")]
+            pub title: Option<String>,
+            /// Optional document author metadata.
+            #[serde(default)]
+            #[schemars(description = "Optional document author")]
+            pub author: Option<String>,
+            /// Whether to overwrite an existing destination file. Defaults to
+            /// false (an existing file is never replaced without this).
+            #[serde(default)]
+            #[schemars(description = "Overwrite an existing file (default false)")]
+            pub overwrite: bool,
+            $($extra)*
+        }
+    };
+}
+
+create_params! {
+    /// Parameters for `docx_create`.
+    DocxCreateParams {}
+}
+
 /// Build a [`Source`] from the tool params: prefer base64 `bytes` if present
 /// (decoding them), otherwise fall back to the file `path`.
 ///
@@ -283,5 +318,19 @@ mod tests {
             Source::Bytes(data) => assert_eq!(data, payload),
             _ => panic!("expected Bytes"),
         }
+    }
+
+    #[test]
+    fn docx_create_params_reject_wrong_content_shape() {
+        // A malformed invocation — `content` sent as a non-string — is rejected
+        // at the schema layer, i.e. a protocol error (rmcp refuses to
+        // deserialize before the handler runs).
+        let err = rmcp::serde_json::from_str::<DocxCreateParams>(r#"{"path":"x","content":123}"#);
+        assert!(err.is_err());
+
+        // Overwrite defaults to false when omitted.
+        let ok: DocxCreateParams =
+            rmcp::serde_json::from_str(r#"{"path":"x","content":"hi"}"#).unwrap();
+        assert!(!ok.overwrite);
     }
 }

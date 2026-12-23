@@ -7,16 +7,17 @@
 use std::sync::Arc;
 
 use mcp_documents::application::{
-    ClassifyDocumentUseCase, CsvUseCase, PdfUseCase, PresentationUseCase, SpreadsheetUseCase,
-    TextDocUseCase,
+    ClassifyDocumentUseCase, CreateDocumentUseCase, CsvUseCase, PdfUseCase, PresentationUseCase,
+    SpreadsheetUseCase, TextDocUseCase,
 };
+use mcp_documents::domain::document::DocumentKind;
 use mcp_documents::domain::ports::{
     DocumentExtractor, OcrProvider, PdfPageRenderer, PdfTextSource,
 };
 use mcp_documents::domain::result::Source;
 use mcp_documents::infrastructure::{
     AnyDocExtractor, AnyDocPresentationReader, AnyDocTextReader, CalamineSpreadsheetReader,
-    CsvStreamReader, PdfRenderer, PdfTextSourceAdapter,
+    CsvStreamReader, PdfRenderer, PdfTextSourceAdapter, make_writer,
 };
 use mcp_documents::interface::cli::{CliCommand, CliDispatch};
 use mcp_documents::interface::{DocumentsServer, run_cli, serve_stdio};
@@ -48,6 +49,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
     let csv = CsvUseCase::new(extractor.clone(), Arc::new(CsvStreamReader::new()));
 
+    // Write path (SPEC §16): register the Docx writer (Phase 0/1). Other
+    // writable kinds are not yet implemented and are absent from the map.
+    let mut create = CreateDocumentUseCase::new();
+    if let Some(writer) = make_writer(DocumentKind::Docx) {
+        let _ = create.register(DocumentKind::Docx, writer);
+    }
+
     // CLI dispatch vs MCP stdio server.
     match CliCommand::dispatch(&args) {
         CliDispatch::Cli(cmd) => {
@@ -71,8 +79,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         CliDispatch::Server => {
             // `serve`, an unknown subcommand, or no arguments: run the MCP
             // stdio server.
-            let server =
-                DocumentsServer::new(classify, pdf, text_doc, spreadsheet, presentation, csv);
+            let server = DocumentsServer::new(
+                classify,
+                pdf,
+                text_doc,
+                spreadsheet,
+                presentation,
+                csv,
+                create,
+            );
             serve_stdio(server).await
         }
     }
