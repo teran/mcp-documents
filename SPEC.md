@@ -23,7 +23,7 @@ PDF+OCR was the founding capability; multi-format support is now a natural exten
 
 ## 2. Non-Goals
 
-- ❌ No editing, conversion *to* PDF, or document generation.
+- ❌ No editing of existing documents, no conversion *to* PDF, and no **binary** `.xls`/`.ppt` generation. **Document generation** (`docx`/`xlsx`/`pptx`/`pdf`/`rtf`) is out of scope for the **current** read-only implementation — it is a **planned R3 feature**, designed in §16, not part of the shipped read-only server.
 - ❌ No rendering / thumbnailing of pages (except the internal page→bitmap step needed for OCR).
 - ❌ No network service / HTTP transport (stdio only for now).
 - ❌ **No external OCR process or system OCR at runtime** — OCR runs via `tesseract-rs` with its `embed-tessdata` feature (Tesseract+Leptonica vendored and compiled at build time; language data **embedded in the binary**). Nothing is shelled out; no system `tesseract` / `libtesseract` / `libleptonica` / `tessdata` is required at runtime.
@@ -468,9 +468,11 @@ The surface is **per-format**: one generic classifier plus, for each supported f
 
 Ranges are 0-based, inclusive-from / exclusive-to, resolved and clamped by `domain::ranges::resolve_range`; `from > to` is a `Malformed` request. Params structs derive `serde::Deserialize` + `schemars::JsonSchema`. The removed tools (`classify_pdf`, `extract_pdf`, `extract_pdf_text`, `extract_document`) are **gone** — use `classify_document` + the matching `<format>_info` / `<format>_extract_markdown` tool.
 
+**Create tools (planned — §16):** a planned R3 extension adds per-format `*_create` tools (`rtf_create`, `docx_create`, `xlsx_create`, `pptx_create`, `pdf_create`) that generate documents from a neutral content spec and write them within `ALLOW_WRITE_DIR`. These are **mutating** tools (`readOnlyHint: false`, `openWorldHint: true`, `destructiveHint: true` for the overwrite capability), unlike the 19 read-only tools above. See §16.
+
 #### Annotations and per-tool guidance (M04)
 
-Every tool is **read-only**: it only reads/parses a document at the given `path`/`bytes` and never modifies its environment. Consequently each tool is declared with explicit per-tool **Annotations** (via the `rmcp` `#[tool(annotations(...))]` attribute) so clients can trust them without guessing:
+Every **read-only** tool is read-only: it only reads/parses a document at the given `path`/`bytes` and never modifies its environment (the planned `*_create` tools in §16 are mutating and are **not** covered by this statement). Consequently each read-only tool is declared with explicit per-tool **Annotations** (via the `rmcp` `#[tool(annotations(...))]` attribute) so clients can trust them without guessing:
 
 - `readOnlyHint: true` — the tool never modifies its environment.
 - `destructiveHint: false` — no destructive/write behavior (meaningful only when `readOnlyHint` is false).
@@ -746,7 +748,7 @@ tokio-test = "0.4"
 |-------|-------|-------|
 | **R1 (done)** | PDF classification + per-page text extraction + OCR routing (pure-Rust PDF→image renderer + `tesseract-rs` OCR with embedded eng+rus tessdata); single self-contained binary; 95%/85% coverage (default/ocr-native) | `pdf-inspector` + `rmcp` + `tesseract-rs` (embed-tessdata) + pure-Rust renderer |
 | **R2 (done)** | Per-format tool surface — `_info`/`_extract_markdown` for pdf/doc/docx/rtf/xls/xlsx/ppt/pptx/csv with dedicated adapters (`pdf-inspector`, `calamine`, `csv`, `zip`+`quick-xml`, `anydoc`); ranges per format; real bounded page-parallel OCR; `.xls`/`.xlsx` distinguished by magic bytes; mixed-PDF per-page interleaving resolved | Per-format use cases + adapters; `classify_document` retained as the single generic classifier |
-| **R3 (candidate)** | OCR quality, further backpressure/large-file streaming, optional HTTP transport, dedicated ODF/EPUB tools, scanned/mixed fixture coverage | Depends on feedback |
+| **R3 (candidate)** | **Document creation tools** (`docx`/`xlsx`/`pptx`/`pdf`/`rtf` — §16), OCR quality, further backpressure/large-file streaming, optional HTTP transport, dedicated ODF/EPUB tools, scanned/mixed fixture coverage | Depends on feedback; doc-creation design in §16 |
 
 ## 15. Open Questions
 
@@ -763,3 +765,145 @@ tokio-test = "0.4"
 - **Fixtures:** whether to commit dedicated scanned/mixed/malformed/encrypted PDF fixtures (currently covered by unit tests + the `ocr-native` synthetic test).
 - **Remote OCR:** whether a network OCR provider is required or if the pure-Rust engine (and stub) is sufficient.
 - **Crate layout:** single-crate modules (default here) vs Cargo workspace — finalize when the codebase grows.
+
+## 16. Document Creation (planned — R3 candidate)
+
+> **Status:** design plan. **Not shipped** in the read-only server (see §2). This section is the agreed, reconciled design (architect + developer + qa + ai-engineer) for adding document **generation** tools. Nothing here is implemented yet. The design is symmetric with the read path: **domain port → application use case → infrastructure adapter → interface `#[tool]`**.
+
+### 16.1 Goal
+
+Extend the server to **create** documents (`docx`, `xlsx`, `pptx`, `pdf`, `rtf`) from a neutral content specification, in addition to the existing read-only extraction. The feature is **additive** — it does not change any of the 19 existing read-only tools — and reuses the same Clean Architecture and the single-self-contained-binary constraint.
+
+### 16.2 Non-goals (for the creation feature)
+
+- No **editing** of existing documents (create-new only).
+- No **binary** `.xls` / `.ppt` generation (writing binary OLE is a large lift — out of R3; only the OOXML `.xlsx` / `.pptx` and textual formats are targeted).
+- No conversion *to* PDF as a separate pipeline beyond the `pdf_create` tool.
+
+### 16.3 Tool surface (proposed — per-format `*_create`)
+
+Per-format tools mirror the read convention (`<format>_info` / `<format>_extract_markdown`), with `create` as the third verb. A single generic `create_document(kind, …)` is **rejected** (M04/M05/M07): creation has no discovery need, and per-format tools get a distinct `JsonSchema` so sending slide JSON to `docx_create` is a **protocol error** at the schema layer.
+
+| Tool | Content input | Output |
+|------|---------------|--------|
+| `rtf_create` | `content` (Markdown) | `{ path, kind, bytes_written, overwritten }` |
+| `docx_create` | `content` (Markdown) | `{ path, kind, bytes_written, overwritten }` |
+| `xlsx_create` | `table: { header, rows }` | `{ path, kind, bytes_written, overwritten }` |
+| `pptx_create` | `slides[]` (title + bullets) | `{ path, kind, bytes_written, overwritten }` |
+| `pdf_create` | `content` (Markdown) | `{ path, kind, bytes_written, overwritten }` |
+
+Shared params (`create_params!` macro modeled on `source_params!`, deriving `serde::Deserialize` + `schemars::JsonSchema`): `path` (destination, within `ALLOW_WRITE_DIR`), `content` / `table` / `slides` (mutually exclusive by format), `title`, `author` (metadata), `overwrite: bool` (default `false`).
+
+**Output:** structured JSON via the existing `json_result` helper (S15/N49) with `structuredContent` + a pretty text copy. `bytes_written` carries the **base64** of the generated file so a client can obtain the bytes without a disk write; the file is also persisted to `path` (see §16.4/§16.8). The base64 return is **capped** by `MAX_RETURN_CHARS` (a 250 MiB file does not inflate to a ~333 MiB response) → `ResourceLimit`.
+
+### 16.4 Architecture (mirrors the read path)
+
+**Domain** (`src/domain/`):
+```rust
+pub struct DocumentSpec {
+    pub kind: DocumentKind,          // Docx | Xlsx | Pptx | Rtf | Pdf (writable set)
+    pub content: DocumentContent,
+    pub options: WriteOptions,
+}
+pub enum DocumentContent {
+    Prose(String),                              // docx / rtf / pdf
+    Table { header: Vec<String>, rows: Vec<Vec<String>> },  // xlsx
+    Slides(Vec<String>),                        // pptx
+}
+pub struct WriteOptions { pub title: Option<String>, pub author: Option<String> }
+
+/// Pure in-memory render of a DocumentSpec to file bytes. No filesystem.
+pub trait DocumentWriter: Send + Sync {
+    fn write(&self, spec: &DocumentSpec) -> Result<Vec<u8>, ExtractionError>;
+}
+```
+- New `ExtractionError::Write(String)` variant (generation/serialization failures; distinct from `Io` for persist and `Unsupported` for unwritable kinds). Overwrite-refusal → `Io("destination exists…")`; output-size overflow → `ResourceLimit`.
+- Unwritable kinds (`Doc`, `Xls`, `Ppt`, `Odt`, `Ods`, `Odp`, `Epub`, `Csv`, `Unknown`) → `Unsupported(kind)`.
+
+**Application** (`src/application/create_document.rs`): one **generic** `CreateDocumentUseCase` (the write path is much narrower than the read path — one neutral content model, five formats — so a single use case + per-kind dispatch suffices). It holds a `HashMap<DocumentKind, Arc<dyn DocumentWriter>>`, validates the kind (fail fast at registration), caps output at `MAX_OUTPUT_BYTES` → `ResourceLimit`, and dispatches to the port. **Synchronous and pure** → ideal for the 95% gate with a fake `FakeWriter`; the only potentially heavy writer (PDF) can be wrapped in `tokio::task::spawn_blocking` in the async interface handler.
+
+**Infrastructure** (`src/infrastructure/`): one adapter per writable format implementing `DocumentWriter`, wrapped in `std::panic::catch_unwind` (→ `Write`), errors mapped in `error_map.rs` (`map_write_error` → `ExtractionError::Write`); **no writer library reaches domain/application (A03)**.
+- `write/mod.rs`: `make_writer(kind) -> Option<Arc<dyn DocumentWriter>>` + `catch_unwind_write` wrapper.
+- `write/rtf.rs`, `write/docx.rs`, `write/xlsx.rs`, `write/pptx.rs`, `write/pdf.rs`: the five adapters.
+- `file_writer.rs` (new): write-side validation/persistence — `canonicalize_within_write_dir`, `validate_write_destination(path, overwrite)`, `write_bytes_atomic(path, bytes, overwrite)`. Atomic temp-file + `fsync` + `rename`; `O_NOFOLLOW` + open/fstat-on-same-fd; `O_EXCL` (`create_new`) when `!overwrite` ⇒ **no silent overwrite**.
+
+**Composition root** (`src/main.rs`): build `CreateDocumentUseCase`, register the five writers via `make_writer`, thread into `DocumentsServer::new(...)` and `run_cli(...)`; optional CLI `create <format> <dest> [--overwrite]` subcommand.
+
+### 16.5 Content model & crate selection
+
+A single neutral content model (Markdown prose / structured table / slides) is rendered by each adapter. Recommended generator crates (all **pure-Rust**, license-compatible with `deny.toml` allow-list, no native/system deps — keeping the default build pure-Rust and the single-self-contained binary):
+
+| Format | Backing | License | Notes |
+|--------|---------|---------|-------|
+| `rtf_create` | hand-rolled RTF control words | n/a | trivial; escape non-ASCII via `\uN?` |
+| `docx_create` | `docx-rs = "0.4.22"` | MIT ✓ | `Docx::new()` + `Paragraph::add_run` + `build() -> Vec<u8>` |
+| `xlsx_create` | `rust_xlsxwriter = "0.107"` (official) | MIT OR Apache-2.0 ✓ | `Workbook::new()` + `save_to_buffer()`; default features empty |
+| `pptx_create` | hand-built OOXML via existing `zip = "9"` + `quick-xml` | n/a | mirrors the PPTX **reader** (`presentation.rs`); no new dep |
+| `pdf_create` | `pdf-writer = "0.16"` (typst) + embedded Unicode TTF (DejaVuSans) for Cyrillic | MIT OR Apache-2.0 ✓ | hardest; embed the TTF like the tessdata pattern |
+
+**Rejected:** `printpdf` (license flipped to `MIT AND BSD-3-Clause` + default features pull native `rust-fontconfig`/`azul-layout`/`svg2pdf` — violates the single-binary / zero-runtime-deps rule) and `genpdf` (stale 2021 wrapper over the same fontconfig problem). Document these rejections here per the same rationale as `rasterrocket`/`mupdf` (§4.3). Re-verify `pdf-writer`'s transitive tree + licensing on the final bump (per the existing pdf-render license note).
+
+**Content sanitization (S18):** the hand-built writers (`rtf_create`, `pptx_create`, `pdf_create`) must **escape/encode** all generated content — XML-escape text in slide parts, escape non-ASCII in RTF (`\uN?`), encode text in PDF — so generated content is data-only and never injects markup/control sequences.
+
+### 16.6 Config (new env vars)
+
+| Env var | Default | Purpose |
+|---------|---------|---------|
+| `ALLOW_WRITE_DIR` | `ALLOW_ROOT_DIR` (if unset); **fail closed** (writes disabled) if neither is set | Every create `path` is canonicalized and must be within this root; paths outside rejected. Never defaults writes to `/`. |
+| `MAX_OUTPUT_BYTES` | `250 * 1024 * 1024` (250 MiB) | Cap on generated file size → `ResourceLimit`. |
+
+`ALLOW_WRITE_DIR` is a **separate** env var from `ALLOW_ROOT_DIR` to allow least-privilege separation: a read-only deployment simply does not set it, disabling the write tools at the validation layer. Reuse `expand_tilde` + the comma/semicolon multi-root parsing in `config.rs`.
+
+### 16.7 Security (write-side Δ vs the read-only trust model)
+
+Adding writes changes the S14 model from **read-only arbitrary-file-read** to **read-write**. Before implementation, **re-run the S14 domain audit (§10.3)** for the write surface. The write path inherits the read path's discipline, mirrored for writes:
+
+- **Path validation** (D1 analog): `canonicalize_within_write_dir` + `O_NOFOLLOW` + open/fstat on the **same fd** + reject symlinks/non-regular files → closes the check/write TOCTOU.
+- **No silent overwrite** (S12 HITL mechanism): `write_bytes_atomic` uses `O_EXCL` (`create_new`) when `!overwrite`, so an existing file is never touched without explicit opt-in.
+- **Atomic persist**: write to a temp file in the same dir, `fsync`, `rename` — a crash never leaves a truncated target.
+- **Resource caps**: `MAX_OUTPUT_BYTES` in the use case; `MAX_INPUT_BYTES` still guards inbound content; each → `ResourceLimit` (D2/D9 analog).
+- **Panic isolation** (D8): every writer body wrapped in `catch_unwind` → `ExtractionError::Write`, never a process abort.
+- **No shell-out / no network**: writers are in-process; the embedded PDF font is data, not a runtime dep.
+- **File permissions (S22):** created files are written with a restrictive mode (`0600`), mirroring the log-file handling (L01) — generated document content is classified **Restricted** (§10.3(c)) and is now persisted.
+- **Audit log (S27):** every create/overwrite is audit-logged with `path`, `bytes_written`, `overwritten` and `request_id`, **never the content** (S02/L05) — an explicit S27 destructive-op record beyond the generic L08 access log.
+- **Temp-file safety:** the atomic-write temp file uses an **unpredictable random suffix** and `create_new`/`O_EXCL` (no predictable-name symlink attack in the untrusted tree); a not-yet-existing destination is validated by canonicalizing its **parent** and opening the final component with `O_NOFOLLOW`.
+- **Generated content is inert data (D10):** content rendered by a create tool (which may be prompt-influenced) is **data-only** — never re-executed as a path/command and never influencing routing; once written it remains inert on disk.
+- **Write-side zip-slip ruled out:** the hand-built `pptx_create` writer emits **only constant server-authored member names** (fixed `[Content_Types].xml`, `_rels/.rels`, `ppt/presentation.xml`, `ppt/slides/slideN.xml`) — no member name is derived from input, so zip-slip is impossible by construction.
+- **S10 justification:** the create tools are `openWorldHint:true` yet restricted to `ALLOW_WRITE_DIR`; this is a deliberate, narrow, **write-only** root separate from `ALLOW_ROOT_DIR`, so the open-world annotation reflects filesystem interaction while access stays scoped and least-privileged.
+
+### 16.8 Annotations & S12 HITL
+
+The five create tools are **mutating**, so their Annotations differ from the 19 read-only tools:
+
+- `readOnlyHint: false` (writes a file), `openWorldHint: true` (interacts with the filesystem beyond passed-in args).
+- `destructiveHint: true` — `overwrite` is a capability; annotations are static per tool, so they reflect the worst case → the **S12** HITL trigger (a conforming client confirms before a mutating `tools/call`, never auto-retries a failed write).
+- `idempotentHint: true` — generation is deterministic and re-creating with `overwrite=true` yields identical bytes (X02); note in the `description` that create-only semantics without overwrite are *not* idempotent.
+- **S03 read→write grouping:** clients should partition `readOnlyHint=true` from `readOnlyHint=false` tools and require confirmation before a mutating call. The server also enforces writes at the application layer (allowlist + refusal) — annotations are advisory.
+- `S12` and `X02`, previously "N/A — all tools read-only" (§10.3(e)), become **live** for the create tools.
+- **Impact on existing tests:** the test asserting every tool is `readOnlyHint: true` (`all_tools_carry_read_only_annotations`, `server.rs`) must be **updated to partition read vs write tools**, plus a new companion write-annotation test.
+
+### 16.9 Testing
+
+- **Unit** (application `CreateDocumentUseCase` + `FakeWriter`): happy-path dispatch, unwritable-kind rejection (writer never called), per-kind dispatch, `MAX_OUTPUT_BYTES` cap → `ResourceLimit` (with an explicit `> vs >=` boundary test for the mutation gate), error passthrough (`Io`/`ResourceLimit`/`Malformed`), overwrite-flag forwarding. `FakeWriter` uses the **real** `DocumentSpec`/`ExtractionError`.
+- **Integration round-trip** (the core validity + coverage signal): generate with the writer, then **re-read with the same binary's existing readers** and assert content. Matrix: `docx_create`/`rtf_create` → `AnyDocTextReader`; `xlsx_create` → `CalamineSpreadsheetReader`; `pptx_create` → `AnyDocPresentationReader`; `pdf_create` → `classify` + `PdfTextSource` (**structure-only**: kind, page count, `TextBased`, no OCR pages — full content/OCR round-trip is deferred to a `#[cfg(feature="ocr-native")]` test because the default build has no OCR). Plus overwrite-refused/allowed, outside-root, nonexistent-parent, and magic-byte classify checks.
+- **Cross-kind rejections** (interface): bad spec → tool-level error; malformed invocation (wrong content shape for the tool) → protocol error.
+- Keep the whitelist/size-cap/error-mapping **pure** in the use case (fake-testable) and the adapters **thin** to preserve the ≥95% default-build / ≥85% `ocr-native` gates and the ≥80% mutation gate.
+
+### 16.10 Phased plan (pilot-first)
+
+1. **Phase 0 — Scaffold:** `DocumentSpec`/`DocumentContent`/`WriteOptions` + `DocumentWriter` port + `ExtractionError::Write` + `CreateDocumentUseCase` + `file_writer.rs` + one `#[tool]` scaffold returning `Unsupported` for all kinds. Locks the architecture, the base64-return + write contract, annotations, and test scaffolding (fake `FakeWriter`).
+2. **Phase 1 — `docx_create`** (`docx-rs`): validates the full port→adapter→tool path with a mature pure-Rust crate + round-trip test.
+3. **Phase 2 — `xlsx_create`** (`rust_xlsxwriter`): simplest robust crate.
+4. **Phase 3 — `pptx_create`** (hand-built OOXML, mirrors `presentation.rs`).
+5. **Phase 4 — `rtf_create`** (trivial).
+6. **Phase 5 — `pdf_create`** (`pdf-writer` + embedded DejaVu TTF): most complex — do last.
+
+Each phase: adapter + `#[cfg(test)]` unit tests + a round-trip integration test; verify `cargo fmt`, `cargo clippy -D warnings`, `cargo deny check`, `cargo audit`, `cargo llvm-cov --fail-under-lines 95` after each phase. Re-run the S14 domain audit (§10.3) for the write surface before Phase 1.
+
+### 16.11 Open questions
+
+- **PDF Cyrillic scope:** embed DejaVu TTF from the start (pattern proven with tessdata) vs Latin + basic layout first. This is the only non-trivial engineering; likely the deciding factor for pdf_create scheduling.
+- **`*_create` vs `*_replace` split:** single tool with `overwrite` (recommended) vs separate create-only (`destructive_hint=false`) and replace (`destructive_hint=true`) tools for cleaner annotation honesty.
+- **PDF layout fidelity** (line-wrap, page-break) vs the `rust_xlsxwriter`/`docx-rs` fidelity — acceptable to keep simple for R3.
+- **`csv_create`:** whether to add it (trivial via the existing `csv` crate) — not in the R3.0 tool set above but trivially addable.
+- **`ALLOW_WRITE_DIR` semantics** for the CLI `create` subcommand.

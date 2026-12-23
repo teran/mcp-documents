@@ -106,6 +106,7 @@ Run `cargo fmt`, `cargo clippy` with `-D warnings`, the mutation gate
 - [ ] The build (`make build`) **pre-provisions `rus.traineddata`** and sets `TESSERACT_EMBED_LANGUAGES=eng,rus` + `--features ocr-native`; never rely on the crate's auto-download for `rus`.
 - [ ] Default `cargo build`/`cargo test` stays **pure-Rust** (no C++/CMake) — heavy OCR only behind `ocr-native`.
 - [ ] Tool surface stays **per-format**: `classify_document` + `<format>_info` / `<format>_extract_markdown` for pdf/doc/docx/rtf/xls/xlsx/ppt/pptx/csv; Markdown-only output; **do not reintroduce** `classify_pdf`/`extract_pdf`/`extract_pdf_text`/`extract_document`.
+- [ ] **Document-creation tools (`*_create`, SPEC §16) are a planned, UNIMPLEMENTED R3 feature** — do not add them as part of unrelated work. When implemented, writer crates (`docx-rs`/`rust_xlsxwriter`/`pdf-writer`) live **only** in `infrastructure/write/` behind the `DocumentWriter` port; `ALLOW_WRITE_DIR` is fail-closed and separate from `ALLOW_ROOT_DIR`; no silent overwrite (`O_EXCL`); re-run the S14 audit before Phase 1.
 - [ ] `.xls` vs `.xlsx` distinguished by **magic bytes** (not labeled all `Xlsx`); **PDF is the only OCR path**; non-PDF formats go through their dedicated adapters (no OCR).
 - [ ] OCR concurrency stays **bounded** by `OCR_CONCURRENCY` and `OCR_MAX_PAGES`; per-request OCR page count capped → `ResourceLimit`.
 - [ ] Coverage stays ≥ 95% lines on the default build (≥ 85% on `ocr-native`).
