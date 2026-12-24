@@ -7,8 +7,8 @@ use mcp_documents::domain::error::ExtractionError;
 use mcp_documents::domain::ports::{DocumentExtractor, TextDocumentReader};
 use mcp_documents::domain::result::Source;
 use mcp_documents::domain::write::{DocumentContent, DocumentSpec, DocumentWriter, WriteOptions};
-use mcp_documents::infrastructure::write::DocxWriter;
 use mcp_documents::infrastructure::AnyDocTextReader;
+use mcp_documents::infrastructure::write::DocxWriter;
 
 fn docx_spec(content: &str) -> DocumentSpec {
     DocumentSpec {

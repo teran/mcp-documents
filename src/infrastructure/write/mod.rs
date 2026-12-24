@@ -34,3 +34,25 @@ where
         Err(_) => Err(ExtractionError::Write("document writer panicked".into())),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catch_unwind_write_passthrough_success() {
+        assert_eq!(
+            catch_unwind_write(|| Ok(vec![1u8, 2, 3])).unwrap(),
+            vec![1u8, 2, 3]
+        );
+    }
+
+    #[test]
+    fn catch_unwind_write_turns_panic_into_write_error() {
+        let err = catch_unwind_write(|| -> Result<Vec<u8>, ExtractionError> {
+            panic!("writer panicked")
+        })
+        .unwrap_err();
+        assert!(matches!(err, ExtractionError::Write(_)));
+    }
+}

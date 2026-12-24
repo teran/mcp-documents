@@ -273,4 +273,37 @@ mod tests {
             assert!(!is_writable_kind(k), "{k:?} should be unwritable");
         }
     }
+
+    #[test]
+    fn default_use_case_builds_from_env() {
+        // Exercise the `Default` impl (reads MAX_OUTPUT_BYTES from env).
+        let _g = crate::config::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let uc = CreateDocumentUseCase::default();
+        let err = uc.write(&spec(DocumentKind::Docx)).unwrap_err();
+        assert!(matches!(
+            err,
+            ExtractionError::Unsupported(DocumentKind::Docx)
+        ));
+    }
+
+    #[test]
+    fn counting_writer_is_dispatched_to() {
+        // Exercise CountingWriter::write so the dispatch really calls it.
+        let mut uc = CreateDocumentUseCase::with_max_output_bytes(100);
+        let calls = Arc::new(AtomicUsize::new(0));
+        uc.register(
+            DocumentKind::Docx,
+            Arc::new(CountingWriter {
+                calls: calls.clone(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            uc.write(&spec(DocumentKind::Docx)).unwrap(),
+            Vec::<u8>::new()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
 }

@@ -318,4 +318,59 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         remove_var("ALLOW_WRITE_DIR");
     }
+
+    #[test]
+    fn canonicalize_rejects_path_with_no_parent() {
+        let _g = lock();
+        let dir = temp_dir("nop");
+        std::fs::create_dir_all(&dir).unwrap();
+        set_var("ALLOW_WRITE_DIR", dir.to_str().unwrap());
+        // An empty path has no parent component -> "no parent directory".
+        let err = canonicalize_within_write_dir(Path::new("")).unwrap_err();
+        assert!(err.to_string().contains("no parent"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        remove_var("ALLOW_WRITE_DIR");
+    }
+
+    #[test]
+    fn canonicalize_rejects_path_with_no_file_name() {
+        let _g = lock();
+        let dir = temp_dir("nofn");
+        std::fs::create_dir_all(&dir).unwrap();
+        set_var("ALLOW_WRITE_DIR", dir.to_str().unwrap());
+        // "dir/.." resolves its parent but terminates in ".." -> no file name.
+        let err = canonicalize_within_write_dir(&dir.join("..")).unwrap_err();
+        assert!(err.to_string().contains("no file name"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        remove_var("ALLOW_WRITE_DIR");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_fails_cleanly_when_directory_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = lock();
+        let dir = temp_dir("ro");
+        std::fs::create_dir_all(&dir).unwrap();
+        set_var("ALLOW_WRITE_DIR", dir.to_str().unwrap());
+        let orig = std::fs::metadata(&dir).unwrap().permissions();
+        let mut ro = orig.clone();
+        ro.set_mode(0o500); // r-x: canonicalize/stat still work, writes are denied.
+        std::fs::set_permissions(&dir, ro).unwrap();
+        // Probe: skip when running as root (permissions do not block writes).
+        if std::fs::write(dir.join("probe"), b"x").is_ok() {
+            std::fs::set_permissions(&dir, orig).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            remove_var("ALLOW_WRITE_DIR");
+            return;
+        }
+        let dest = dir.join("out.docx");
+        // Temp-file creation fails -> Io (fail-closed), nothing left behind.
+        let err = write_bytes_atomic(&dest, b"x", false).unwrap_err();
+        assert!(matches!(err, ExtractionError::Io(_)));
+        assert!(!dest.exists());
+        std::fs::set_permissions(&dir, orig).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        remove_var("ALLOW_WRITE_DIR");
+    }
 }
