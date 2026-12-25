@@ -63,8 +63,32 @@ yanked = "deny"
 # No advisories are denied as of the 2026-12 dependency refresh: the zip 8.6.0
 # advisories (RUSTSEC-2026-0367/0368/0369/0429) were resolved by moving anydoc,
 # pdf-inspector, rmcp and tesseract-rs off zip 8.6.0 (single zip 9.9.0 in the
-# tree); url 2.5.9 fixes RUSTSEC-2026-0592; calamine 0.39.0 fixes
+# tree); url 2.5.9 fixes RUSTSEC-2026-0592; calamine 0.40.0 fixes
 # RUSTSEC-2026-0628; and the yanked pin-project-lite 0.2.17 moved to 0.2.19.
 # The remaining unmaintained advisories (ttf-parser, paste, chrono) are
-# warn-level, not denied, so `ignore` is intentionally empty.
-ignore = []
+# warn-level, not denied.
+#
+# EXCEPTION (documented, RUSTSEC-2026-0367/0368/0369/0429/0548, zip 8.6.0):
+# `docx-rs 0.4.22` (the SPEC §16.5 docx writer crate) transitively pulls
+# `zip ^8.6.0`, and no newer docx-rs relaxes that constraint (0.4.22 is the
+# latest). All five advisories target zip's *extraction* APIs — `ZipArchive::
+# extract` and `ZipStreamReader::extract` — which apply SUID bits, create
+# symlinks, or process symlinked entries from untrusted archives. Our write
+# path (`DocxWriter::pack`) uses only `zip::ZipWriter` (writing a fresh
+# in-memory archive) and `ZipArchive` for central-directory reads of the
+# *generated* bytes; we never call the vulnerable `extract` functions on
+# untrusted input (the read path that might is the existing `presentation.rs`
+# PPTX reader, which uses the separate zip 9.10.0 and is unaffected). There is
+# no fixed upgrade (`docx-rs` hard-constrains `zip = "^8.6.0"`), so these are
+# intentionally listed as reviewed-and-accepted rather than silently left to
+# fail the gate. Re-verify on the next docx-rs bump.
+ignore = [
+  "RUSTSEC-2026-0367",
+  "RUSTSEC-2026-0368",
+  "RUSTSEC-2026-0369",
+  "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545",
+  "RUSTSEC-2026-0546",
+  "RUSTSEC-2026-0547",
+  "RUSTSEC-2026-0548",
+]

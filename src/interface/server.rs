@@ -13,14 +13,17 @@ use rmcp::model::{CallToolResult, ErrorData};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 
 use crate::application::{
-    ClassifyDocumentUseCase, CsvUseCase, PdfUseCase, PresentationUseCase, SpreadsheetUseCase,
-    TextDocUseCase,
+    ClassifyDocumentUseCase, CreateDocumentUseCase, CsvUseCase, PdfUseCase, PresentationUseCase,
+    SpreadsheetUseCase, TextDocUseCase,
 };
 use crate::domain::document::DocumentKind;
+use crate::domain::error::ExtractionError;
+use crate::domain::write::{DocumentContent, DocumentSpec, WriteOptions};
+use crate::infrastructure::file_writer::write_bytes_atomic;
 
 use super::tools::{
-    ClassifyParams, CsvExtractParams, CsvInfoParams, PdfExtractParams, PdfInfoParams,
-    PresentationExtractParams, PresentationInfoParams, SpreadsheetExtractParams,
+    ClassifyParams, CsvExtractParams, CsvInfoParams, DocxCreateParams, PdfExtractParams,
+    PdfInfoParams, PresentationExtractParams, PresentationInfoParams, SpreadsheetExtractParams,
     SpreadsheetInfoParams, TextExtractParams, TextInfoParams, json_result, source_from_params,
     text_result, tool_error,
 };
@@ -34,6 +37,7 @@ pub struct DocumentsServer {
     spreadsheet: SpreadsheetUseCase,
     presentation: PresentationUseCase,
     csv: CsvUseCase,
+    create: CreateDocumentUseCase,
     tool_router: ToolRouter<Self>,
 }
 
@@ -46,6 +50,7 @@ impl DocumentsServer {
         spreadsheet: SpreadsheetUseCase,
         presentation: PresentationUseCase,
         csv: CsvUseCase,
+        create: CreateDocumentUseCase,
     ) -> Self {
         Self {
             classify,
@@ -54,6 +59,7 @@ impl DocumentsServer {
             spreadsheet,
             presentation,
             csv,
+            create,
             tool_router: Self::tool_router(),
         }
     }
@@ -580,6 +586,64 @@ impl DocumentsServer {
         })
         .await
     }
+
+    // ------------------------------------------------------------------
+    // Create tools (SPEC §16) — Phase 0/1: docx_create
+    // ------------------------------------------------------------------
+
+    /// Create a `.docx` document from Markdown content and write it to `path`
+    /// within `ALLOW_WRITE_DIR`.
+    #[tool(
+        description = "Create a .docx document from Markdown `content` and write it to `path` within ALLOW_WRITE_DIR, returning JSON { path, kind, bytes_written (base64), overwritten }. MUTATING: writes a file — set `overwrite` to replace an existing file (default false). Content is treated as data-only and is never re-executed. Generation is deterministic, so re-creating with overwrite=true yields identical bytes (idempotent); create-only semantics without overwrite are not idempotent.",
+        annotations(
+            title = "Create .docx document",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true,
+        )
+    )]
+    async fn docx_create(
+        &self,
+        Parameters(params): Parameters<DocxCreateParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let args = create_args(
+            &params.path,
+            &params.content,
+            params.title.as_deref(),
+            params.author.as_deref(),
+            params.overwrite,
+        );
+        self.access_logged("docx_create", args, || async move {
+            let spec = DocumentSpec {
+                kind: DocumentKind::Docx,
+                content: DocumentContent::Prose(params.content.clone()),
+                options: WriteOptions {
+                    title: params.title.clone(),
+                    author: params.author.clone(),
+                },
+            };
+            match self.create.write(&spec) {
+                Err(e) => Ok(tool_error(&e)),
+                Ok(bytes) => {
+                    let path = crate::config::expand_tilde(&params.path);
+                    match write_bytes_atomic(&path, &bytes, params.overwrite) {
+                        Err(e) => Ok(tool_error(&e)),
+                        Ok(canonical) => match encode_write_output(&bytes) {
+                            Err(e) => Ok(tool_error(&e)),
+                            Ok(b64) => Ok(json_result(rmcp::serde_json::json!({
+                                "path": canonical.to_string_lossy(),
+                                "kind": "docx",
+                                "bytes_written": b64,
+                                "overwritten": params.overwrite,
+                            }))),
+                        },
+                    }
+                }
+            }
+        })
+        .await
+    }
 }
 
 impl DocumentsServer {
@@ -769,6 +833,7 @@ impl DocumentsServer {
             Self::pptx_extract_markdown_tool_attr(),
             Self::csv_info_tool_attr(),
             Self::csv_extract_markdown_tool_attr(),
+            Self::docx_create_tool_attr(),
         ];
         tools
             .into_iter()
@@ -795,9 +860,43 @@ fn redacted_args(path: &str, bytes: Option<&str>) -> rmcp::serde_json::Value {
     })
 }
 
+/// Redacted args for the create tools (L05/S02): logs the path and the
+/// presence/length of content + metadata — never the content itself.
+fn create_args(
+    path: &str,
+    content: &str,
+    title: Option<&str>,
+    author: Option<&str>,
+    overwrite: bool,
+) -> rmcp::serde_json::Value {
+    rmcp::serde_json::json!({
+        "path": path,
+        "content_len": content.len(),
+        "title_present": title.is_some(),
+        "author_present": author.is_some(),
+        "overwrite": overwrite,
+    })
+}
+
+/// Encode generated file bytes as base64 for the create-tool JSON output,
+/// rejecting with `ResourceLimit` when the base64 would exceed
+/// `MAX_RETURN_CHARS` (a huge file must not inflate the response).
+fn encode_write_output(bytes: &[u8]) -> Result<String, ExtractionError> {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    if b64.len() > crate::config::max_return_chars() {
+        return Err(ExtractionError::ResourceLimit(format!(
+            "base64 output is {} characters, exceeding MAX_RETURN_CHARS={}",
+            b64.len(),
+            crate::config::max_return_chars()
+        )));
+    }
+    Ok(b64)
+}
+
 #[tool_handler(
     router = self.tool_router,
-    instructions = "You cannot read PDF or Office document files directly — the model does not support binary/PDF input. When the user asks to read a document, ALWAYS call one of this server's tools with the file `path` instead of opening or parsing the file yourself. Use `classify_document` to detect the format of an unknown file, then the matching `<format>_info` / `<format>_extract_markdown` tool: `pdf_info`/`pdf_extract_markdown`, `doc_info`/`doc_extract_markdown`, `docx_info`/`docx_extract_markdown`, `rtf_info`/`rtf_extract_markdown`, `xls_info`/`xls_extract_markdown`, `xlsx_info`/`xlsx_extract_markdown`, `ppt_info`/`ppt_extract_markdown`, `pptx_info`/`pptx_extract_markdown`, `csv_info`/`csv_extract_markdown`. Output is always Markdown. Never attempt to read the raw attachment or file bytes."
+    instructions = "You cannot read PDF or Office document files directly — the model does not support binary/PDF input. When the user asks to read a document, ALWAYS call one of this server's tools with the file `path` instead of opening or parsing the file yourself. Use `classify_document` to detect the format of an unknown file, then the matching `<format>_info` / `<format>_extract_markdown` tool: `pdf_info`/`pdf_extract_markdown`, `doc_info`/`doc_extract_markdown`, `docx_info`/`docx_extract_markdown`, `rtf_info`/`rtf_extract_markdown`, `xls_info`/`xls_extract_markdown`, `xlsx_info`/`xlsx_extract_markdown`, `ppt_info`/`ppt_extract_markdown`, `pptx_info`/`pptx_extract_markdown`, `csv_info`/`csv_extract_markdown`. Output is always Markdown. Never attempt to read the raw attachment or file bytes. To CREATE a .docx, use `docx_create` (mutating: it writes a file within ALLOW_WRITE_DIR; set `overwrite` to replace an existing file)."
 )]
 impl ServerHandler for DocumentsServer {}
 
@@ -980,7 +1079,15 @@ mod tests {
         let spreadsheet = SpreadsheetUseCase::new(ext.clone(), Arc::new(FakeSheet));
         let presentation = PresentationUseCase::new(ext.clone(), Arc::new(FakePres));
         let csv = CsvUseCase::new(ext, Arc::new(FakeCsv));
-        DocumentsServer::new(classify, pdf, text_doc, spreadsheet, presentation, csv)
+        DocumentsServer::new(
+            classify,
+            pdf,
+            text_doc,
+            spreadsheet,
+            presentation,
+            csv,
+            CreateDocumentUseCase::new(),
+        )
     }
 
     #[tokio::test]
@@ -1144,7 +1251,7 @@ mod tests {
     fn tool_surface_enumerates_all_static_tools() {
         let s = server(DocumentKind::Pdf);
         let surface = s.tool_surface();
-        assert_eq!(surface.len(), 19, "all 19 tools must be enumerated");
+        assert_eq!(surface.len(), 20, "all 20 tools must be enumerated");
         let expected = [
             "classify_document",
             "pdf_info",
@@ -1165,6 +1272,7 @@ mod tests {
             "pptx_extract_markdown",
             "csv_info",
             "csv_extract_markdown",
+            "docx_create",
         ];
         let names: Vec<&str> = surface.iter().map(|(n, _)| n.as_str()).collect();
         for n in expected {
@@ -1355,7 +1463,7 @@ mod extra_tests {
         let ss = SpreadsheetUseCase::new(e.clone(), Arc::new(SR));
         let pr = PresentationUseCase::new(e.clone(), Arc::new(PR));
         let cv = CsvUseCase::new(e, Arc::new(CR));
-        DocumentsServer::new(classify, pdf, td, ss, pr, cv)
+        DocumentsServer::new(classify, pdf, td, ss, pr, cv, CreateDocumentUseCase::new())
     }
 
     #[tokio::test]
@@ -1624,6 +1732,21 @@ mod annotation_tests {
         );
     }
 
+    /// Expected annotations for a **mutating** create tool (SPEC §16.8).
+    fn expect_write(a: &Option<ToolAnnotations>, tool: &str) {
+        let ann = a
+            .as_ref()
+            .unwrap_or_else(|| panic!("{tool}: missing annotations"));
+        assert_eq!(ann.read_only_hint, Some(false), "{tool}: readOnlyHint");
+        assert_eq!(ann.destructive_hint, Some(true), "{tool}: destructiveHint");
+        assert_eq!(ann.idempotent_hint, Some(true), "{tool}: idempotentHint");
+        assert_eq!(ann.open_world_hint, Some(true), "{tool}: openWorldHint");
+        assert!(
+            ann.title.as_deref().is_some_and(|t| !t.is_empty()),
+            "{tool}: annotations.title must be non-empty"
+        );
+    }
+
     #[test]
     fn all_tools_carry_read_only_annotations() {
         let tools = [
@@ -1648,12 +1771,23 @@ mod annotation_tests {
             DocumentsServer::csv_extract_markdown_tool_attr(),
         ];
 
-        assert_eq!(tools.len(), 19, "all 19 tools must be covered");
+        assert_eq!(tools.len(), 19, "19 read-only tools must be covered");
         for tool in &tools {
             let name = tool.name.to_string();
             expect_read_only(&tool.annotations, &name);
             expect_description(&tool.description, &name);
         }
+    }
+
+    #[test]
+    fn docx_create_carries_write_annotations() {
+        // SPEC §16.8: the create tools are mutating — readOnlyHint:false,
+        // destructiveHint:true (overwrite capability, S12), idempotentHint:true,
+        // openWorldHint:true.
+        let t = DocumentsServer::docx_create_tool_attr();
+        assert_eq!(t.name.to_string(), "docx_create");
+        expect_write(&t.annotations, "docx_create");
+        expect_description(&t.description, "docx_create");
     }
 }
 
@@ -1843,7 +1977,7 @@ mod coverage_tests {
         let ss = SpreadsheetUseCase::new(e.clone(), Arc::new(FSheet));
         let pr = PresentationUseCase::new(e.clone(), Arc::new(FPres));
         let cv = CsvUseCase::new(e, Arc::new(FCsv));
-        DocumentsServer::new(classify, pdf, td, ss, pr, cv)
+        DocumentsServer::new(classify, pdf, td, ss, pr, cv, CreateDocumentUseCase::new())
     }
 
     #[tokio::test]
@@ -2331,6 +2465,7 @@ mod coverage_tests {
             SpreadsheetUseCase::new(e.clone(), Arc::new(FSheet)),
             PresentationUseCase::new(e.clone(), Arc::new(FPres)),
             CsvUseCase::new(e, Arc::new(FCsv)),
+            CreateDocumentUseCase::new(),
         );
         let info = s_info
             .pdf_info(Parameters(PdfInfoParams {
@@ -2400,5 +2535,393 @@ mod coverage_tests {
         assert!(FSheet.spreadsheet_info(&src).is_ok());
         assert!(FPres.presentation_info(&src).is_ok());
         assert!(FCsv.csv_info(&src).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod create_tests {
+    //! Interface-level tests for the write tools (docx_create). The use case is
+    //! driven with a fake `DocumentWriter`; persistence goes through the real
+    //! `file_writer` so the O_EXCL / ALLOW_WRITE_DIR / atomicity guarantees are
+    //! exercised end to end.
+
+    use std::sync::{Arc, Mutex};
+
+    use crate::application::{
+        ClassifyDocumentUseCase, CreateDocumentUseCase, CsvUseCase, PdfUseCase,
+        PresentationUseCase, SpreadsheetUseCase, TextDocUseCase,
+    };
+    use crate::domain::document::{Classification, DocumentKind, PdfType};
+    use crate::domain::error::ExtractionError;
+    use crate::domain::result::{PageBitmap, Source};
+    use crate::domain::write::{DocumentContent, DocumentSpec, DocumentWriter};
+    use rmcp::handler::server::wrapper::Parameters;
+
+    use super::*;
+    use crate::config::ENV_LOCK;
+    use crate::interface::tools::DocxCreateParams;
+
+    #[derive(Clone)]
+    struct FakeClassifier {
+        kind: DocumentKind,
+    }
+    impl crate::domain::ports::DocumentExtractor for FakeClassifier {
+        fn classify(&self, _s: &Source) -> Result<Classification, ExtractionError> {
+            let pdf_type = if self.kind == DocumentKind::Pdf {
+                Some(PdfType::TextBased)
+            } else {
+                None
+            };
+            Ok(Classification {
+                kind: self.kind,
+                pdf_type,
+                pages_needing_ocr: Vec::new(),
+            })
+        }
+        fn extract_text(
+            &self,
+            _s: &Source,
+        ) -> Result<crate::domain::result::ExtractionResult, ExtractionError> {
+            Ok(crate::domain::result::ExtractionResult::markdown_only(
+                self.kind,
+                None,
+                "f".into(),
+            ))
+        }
+    }
+    struct FakeOcr;
+    impl crate::domain::ports::OcrProvider for FakeOcr {
+        fn ocr_page(&self, _b: &PageBitmap) -> Result<String, ExtractionError> {
+            Err(ExtractionError::OcrUnavailable("n".into()))
+        }
+    }
+    struct FakeRender;
+    impl crate::domain::ports::PdfPageRenderer for FakeRender {
+        fn render_page(
+            &self,
+            _p: &[u8],
+            _i: usize,
+            _d: u32,
+        ) -> Result<PageBitmap, ExtractionError> {
+            Err(ExtractionError::Internal("r".into()))
+        }
+    }
+    struct FakePdfText;
+    impl crate::domain::ports::PdfTextSource for FakePdfText {
+        fn pdf_info(&self, _s: &Source) -> Result<crate::domain::meta::PdfInfo, ExtractionError> {
+            Ok(crate::domain::meta::PdfInfo {
+                page_count: 1,
+                pdf_type: PdfType::TextBased,
+                pages_needing_ocr: Vec::new(),
+            })
+        }
+        fn extract_pages(
+            &self,
+            _s: &Source,
+            _p: &[usize],
+        ) -> Result<Vec<crate::domain::result::ExtractedPage>, ExtractionError> {
+            Ok(Vec::new())
+        }
+    }
+    struct FakeTextReader;
+    impl crate::domain::ports::TextDocumentReader for FakeTextReader {
+        fn text_info(
+            &self,
+            _s: &Source,
+        ) -> Result<crate::domain::meta::TextDocumentInfo, ExtractionError> {
+            Ok(crate::domain::meta::TextDocumentInfo {
+                word_count: 1,
+                char_count: 4,
+            })
+        }
+        fn extract_text(&self, _s: &Source) -> Result<String, ExtractionError> {
+            Ok("md".into())
+        }
+    }
+    struct FakeSheet;
+    impl crate::domain::ports::SpreadsheetReader for FakeSheet {
+        fn spreadsheet_info(
+            &self,
+            _s: &Source,
+        ) -> Result<crate::domain::meta::SpreadsheetInfo, ExtractionError> {
+            Ok(crate::domain::meta::SpreadsheetInfo { sheets: vec![] })
+        }
+        fn extract_sheet(
+            &self,
+            _s: &Source,
+            _sh: Option<&str>,
+            _r: Option<std::ops::Range<usize>>,
+        ) -> Result<String, ExtractionError> {
+            Ok("tbl".into())
+        }
+    }
+    struct FakePres;
+    impl crate::domain::ports::PresentationReader for FakePres {
+        fn presentation_info(
+            &self,
+            _s: &Source,
+        ) -> Result<crate::domain::meta::PresentationInfo, ExtractionError> {
+            Ok(crate::domain::meta::PresentationInfo { slide_count: 1 })
+        }
+        fn extract_presentation(
+            &self,
+            _s: &Source,
+            _r: Option<std::ops::Range<usize>>,
+        ) -> Result<String, ExtractionError> {
+            Ok("sld".into())
+        }
+    }
+    struct FakeCsv;
+    impl crate::domain::ports::CsvReader for FakeCsv {
+        fn csv_info(&self, _s: &Source) -> Result<crate::domain::meta::CsvInfo, ExtractionError> {
+            Ok(crate::domain::meta::CsvInfo {
+                row_count: 1,
+                column_count: 2,
+                header: vec!["a".into(), "b".into()],
+            })
+        }
+        fn extract_csv(
+            &self,
+            _s: &Source,
+            _r: Option<std::ops::Range<usize>>,
+        ) -> Result<String, ExtractionError> {
+            Ok("csv".into())
+        }
+    }
+
+    #[derive(Clone)]
+    struct FakeWriter {
+        result: Result<Vec<u8>, ExtractionError>,
+        last_spec: Arc<Mutex<Option<DocumentSpec>>>,
+    }
+    impl DocumentWriter for FakeWriter {
+        fn write(&self, spec: &DocumentSpec) -> Result<Vec<u8>, ExtractionError> {
+            *self.last_spec.lock().unwrap() = Some(spec.clone());
+            self.result.clone()
+        }
+    }
+
+    fn build(create: CreateDocumentUseCase) -> DocumentsServer {
+        let ext = Arc::new(FakeClassifier {
+            kind: DocumentKind::Docx,
+        });
+        let classify = ClassifyDocumentUseCase::new(ext.clone());
+        let pdf = PdfUseCase::new(
+            ext.clone(),
+            Arc::new(FakePdfText),
+            Arc::new(FakeRender),
+            Arc::new(FakeOcr),
+        );
+        let text_doc = TextDocUseCase::new(ext.clone(), Arc::new(FakeTextReader));
+        let spreadsheet = SpreadsheetUseCase::new(ext.clone(), Arc::new(FakeSheet));
+        let presentation = PresentationUseCase::new(ext.clone(), Arc::new(FakePres));
+        let csv = CsvUseCase::new(ext, Arc::new(FakeCsv));
+        DocumentsServer::new(
+            classify,
+            pdf,
+            text_doc,
+            spreadsheet,
+            presentation,
+            csv,
+            create,
+        )
+    }
+
+    fn params(path: String, content: &str, overwrite: bool) -> DocxCreateParams {
+        DocxCreateParams {
+            path,
+            content: content.into(),
+            title: Some("T".into()),
+            author: None,
+            overwrite,
+        }
+    }
+
+    // Holding the shared ENV_LOCK across the single await is intentional (the
+    // async handler reads ALLOW_WRITE_DIR at call time); safe under the default
+    // current-thread tokio test runtime.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn docx_create_writes_file_and_returns_structured_json() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("mcp-create-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("ALLOW_WRITE_DIR", dir.to_str().unwrap()) };
+
+        let last_spec = Arc::new(Mutex::new(None));
+        let mut create = CreateDocumentUseCase::new();
+        create
+            .register(
+                DocumentKind::Docx,
+                Arc::new(FakeWriter {
+                    result: Ok(vec![1, 2, 3]),
+                    last_spec: last_spec.clone(),
+                }),
+            )
+            .unwrap();
+        let s = build(create);
+        let dest = dir.join("out.docx");
+        let res = s
+            .docx_create(Parameters(params(
+                dest.to_string_lossy().into_owned(),
+                "Hello",
+                false,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(res.is_error, Some(false));
+        let sc = res.structured_content.as_ref().expect("structured");
+        assert_eq!(sc["kind"], rmcp::serde_json::json!("docx"));
+        assert_eq!(sc["overwritten"], rmcp::serde_json::json!(false));
+        assert!(sc["bytes_written"].as_str().is_some());
+        assert_eq!(std::fs::read(&dest).unwrap(), vec![1, 2, 3]);
+        // The writer received the correct spec.
+        let spec = last_spec.lock().unwrap().clone().unwrap();
+        assert_eq!(spec.kind, DocumentKind::Docx);
+        assert_eq!(spec.content, DocumentContent::Prose("Hello".into()));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        unsafe { std::env::remove_var("ALLOW_WRITE_DIR") };
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn docx_create_writer_error_is_tool_error() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut create = CreateDocumentUseCase::new();
+        create
+            .register(
+                DocumentKind::Docx,
+                Arc::new(FakeWriter {
+                    result: Err(ExtractionError::Write("boom".into())),
+                    last_spec: Arc::new(Mutex::new(None)),
+                }),
+            )
+            .unwrap();
+        let s = build(create);
+        let res = s
+            .docx_create(Parameters(params("/tmp/x.docx".into(), "x", false)))
+            .await
+            .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        assert!(
+            res.content[0]
+                .as_text()
+                .unwrap()
+                .text
+                .contains("write error")
+        );
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn docx_create_no_writer_is_tool_error() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Empty use case: no Docx writer registered -> Unsupported tool error.
+        let s = build(CreateDocumentUseCase::new());
+        let res = s
+            .docx_create(Parameters(params("/tmp/x.docx".into(), "x", false)))
+            .await
+            .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        assert!(
+            res.content[0]
+                .as_text()
+                .unwrap()
+                .text
+                .contains("unsupported")
+        );
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn docx_create_refuses_overwrite_without_flag() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("mcp-create-ow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("ALLOW_WRITE_DIR", dir.to_str().unwrap()) };
+
+        let mut create = CreateDocumentUseCase::new();
+        create
+            .register(
+                DocumentKind::Docx,
+                Arc::new(FakeWriter {
+                    result: Ok(vec![9]),
+                    last_spec: Arc::new(Mutex::new(None)),
+                }),
+            )
+            .unwrap();
+        let s = build(create);
+        let dest = dir.join("out.docx");
+        std::fs::write(&dest, b"old").unwrap();
+
+        // overwrite=false on an existing file -> tool-level Io error; file untouched.
+        let res = s
+            .docx_create(Parameters(params(
+                dest.to_string_lossy().into_owned(),
+                "x",
+                false,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        assert!(
+            res.content[0]
+                .as_text()
+                .unwrap()
+                .text
+                .contains("destination exists")
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+
+        // overwrite=true -> success and replaced.
+        let res = s
+            .docx_create(Parameters(params(
+                dest.to_string_lossy().into_owned(),
+                "x",
+                true,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(res.is_error, Some(false));
+        assert_eq!(
+            res.structured_content.unwrap()["overwritten"],
+            rmcp::serde_json::json!(true)
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), vec![9]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        unsafe { std::env::remove_var("ALLOW_WRITE_DIR") };
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn docx_create_fails_closed_when_write_dir_unconfigured() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::remove_var("ALLOW_WRITE_DIR") };
+        unsafe { std::env::remove_var("ALLOW_ROOT_DIR") };
+        let mut create = CreateDocumentUseCase::new();
+        create
+            .register(
+                DocumentKind::Docx,
+                Arc::new(FakeWriter {
+                    result: Ok(vec![1]),
+                    last_spec: Arc::new(Mutex::new(None)),
+                }),
+            )
+            .unwrap();
+        let s = build(create);
+        let res = s
+            .docx_create(Parameters(params("/tmp/x.docx".into(), "x", false)))
+            .await
+            .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        assert!(
+            res.content[0]
+                .as_text()
+                .unwrap()
+                .text
+                .contains("writes are disabled")
+        );
     }
 }
