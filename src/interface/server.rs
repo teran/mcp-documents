@@ -9,8 +9,13 @@ use std::ops::Range;
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ErrorData};
-use rmcp::{ServerHandler, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CallToolResult, ErrorData, Implementation, ListResourcesResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{RoleServer, ServerHandler, tool, tool_handler, tool_router};
 
 use crate::application::{
     ClassifyDocumentUseCase, CreateDocumentUseCase, CsvUseCase, PdfUseCase, PresentationUseCase,
@@ -626,18 +631,22 @@ impl DocumentsServer {
             match self.create.write(&spec) {
                 Err(e) => Ok(tool_error(&e)),
                 Ok(bytes) => {
+                    // НФ#3: encode AND enforce MAX_RETURN_CHARS BEFORE persisting
+                    // anything — an oversized result must never leave a file
+                    // behind (no write-then-error side effect).
+                    let b64 = match encode_write_output(&bytes) {
+                        Err(e) => return Ok(tool_error(&e)),
+                        Ok(b64) => b64,
+                    };
                     let path = crate::config::expand_tilde(&params.path);
                     match write_bytes_atomic(&path, &bytes, params.overwrite) {
                         Err(e) => Ok(tool_error(&e)),
-                        Ok(canonical) => match encode_write_output(&bytes) {
-                            Err(e) => Ok(tool_error(&e)),
-                            Ok(b64) => Ok(json_result(rmcp::serde_json::json!({
-                                "path": canonical.to_string_lossy(),
-                                "kind": "docx",
-                                "bytes_written": b64,
-                                "overwritten": params.overwrite,
-                            }))),
-                        },
+                        Ok(canonical) => Ok(json_result(rmcp::serde_json::json!({
+                            "path": canonical.to_string_lossy(),
+                            "kind": "docx",
+                            "bytes_written": b64,
+                            "overwritten": params.overwrite,
+                        }))),
                     }
                 }
             }
@@ -894,11 +903,92 @@ fn encode_write_output(bytes: &[u8]) -> Result<String, ExtractionError> {
     Ok(b64)
 }
 
-#[tool_handler(
-    router = self.tool_router,
-    instructions = "You cannot read PDF or Office document files directly — the model does not support binary/PDF input. When the user asks to read a document, ALWAYS call one of this server's tools with the file `path` instead of opening or parsing the file yourself. Use `classify_document` to detect the format of an unknown file, then the matching `<format>_info` / `<format>_extract_markdown` tool: `pdf_info`/`pdf_extract_markdown`, `doc_info`/`doc_extract_markdown`, `docx_info`/`docx_extract_markdown`, `rtf_info`/`rtf_extract_markdown`, `xls_info`/`xls_extract_markdown`, `xlsx_info`/`xlsx_extract_markdown`, `ppt_info`/`ppt_extract_markdown`, `pptx_info`/`pptx_extract_markdown`, `csv_info`/`csv_extract_markdown`. Output is always Markdown. Never attempt to read the raw attachment or file bytes. To CREATE a .docx, use `docx_create` (mutating: it writes a file within ALLOW_WRITE_DIR; set `overwrite` to replace an existing file)."
-)]
-impl ServerHandler for DocumentsServer {}
+/// Server-level instructions for clients (F6): hoisted out of the
+/// `#[tool_handler(instructions = ...)]` attribute so they are a single source
+/// of truth — advertised both via `ServerConfig::with_instructions` and echoed
+/// in the served guidance resources.
+const SERVER_INSTRUCTIONS: &str = "You cannot read PDF or Office document files directly — the model does not support binary/PDF input. When the user asks to read a document, ALWAYS call one of this server's tools with the file `path` instead of opening or parsing the file yourself. Use `classify_document` to detect the format of an unknown file, then the matching `<format>_info` / `<format>_extract_markdown` tool: `pdf_info`/`pdf_extract_markdown`, `doc_info`/`doc_extract_markdown`, `docx_info`/`docx_extract_markdown`, `rtf_info`/`rtf_extract_markdown`, `xls_info`/`xls_extract_markdown`, `xlsx_info`/`xlsx_extract_markdown`, `ppt_info`/`ppt_extract_markdown`, `pptx_info`/`pptx_extract_markdown`, `csv_info`/`csv_extract_markdown`. Output is always Markdown. Never attempt to read the raw attachment or file bytes. To CREATE a .docx, use `docx_create` (mutating: it writes a file within ALLOW_WRITE_DIR; set `overwrite` to replace an existing file).";
+
+/// The guidance resources this server serves over the MCP `resources/*`
+/// capability (F6/M08/M09): `(uri, name, markdown body)`.
+const GUIDANCE_RESOURCES: [(&str, &str, &str); 3] = [
+    (
+        "docs://overview",
+        "Overview",
+        "# mcp-documents\n\nAn MCP server that extracts clean text and Markdown from documents (PDF with OCR for scanned pages, plus MS Office / ODF / RTF / EPUB / CSV), shipping as a single self-contained binary.\n\n## Getting started\n\n- Call `classify_document` with a file `path` (within `ALLOW_ROOT_DIR`) or base64 `bytes` to detect a document's format.\n- Then call the matching `<format>_info` / `<format>_extract_markdown` tool for that kind.\n- Output is **Markdown only**.\n- To create a `.docx`, use the mutating `docx_create` tool.\n\nSee `docs://tools` for the full tool surface and `docs://security` for safety guarantees.",
+    ),
+    (
+        "docs://tools",
+        "Tools",
+        "# Tools\n\nRead-only tools (pass `path` or base64 `bytes`):\n\n- `classify_document` — detect the kind (and PDF type / pages needing OCR).\n- `pdf_info` / `pdf_extract_markdown` — PDF metadata and Markdown (OCR for scanned pages).\n- `doc_info`/`docx_info`/`rtf_info` + `_extract_markdown` — word-processor metadata and Markdown.\n- `xls_info`/`xlsx_info` + `_extract_markdown` — spreadsheet sheets and Markdown tables.\n- `ppt_info`/`pptx_info` + `_extract_markdown` — presentation slide counts and Markdown.\n- `csv_info`/`csv_extract_markdown` — streaming CSV metadata and Markdown tables.\n\nMutating tool:\n\n- `docx_create` — write a generated `.docx` to `path` within `ALLOW_WRITE_DIR`. Set `overwrite` to replace an existing file.",
+    ),
+    (
+        "docs://security",
+        "Security",
+        "# Security\n\n- **Read-only by default:** every extraction/classification tool only reads and parses documents; none modifies its environment (`readOnlyHint: true`).\n- **`docx_create` is the only mutating tool.** It writes only within `ALLOW_WRITE_DIR` (fail-closed when unconfigured) and never overwrites an existing file unless `overwrite` is explicitly set.\n- **Content is data-only:** document content is never re-executed.\n- **Bounded output:** returned content and generated files are capped by `MAX_RETURN_CHARS` / `MAX_OUTPUT_BYTES`.",
+    ),
+];
+
+/// The list of guidance resources advertised by `resources/list`.
+fn list_guidance_resources() -> Vec<Resource> {
+    GUIDANCE_RESOURCES
+        .iter()
+        .map(|(uri, name, _body)| {
+            Resource::new(*uri, *name)
+                .with_description("Server guidance resource (Markdown)")
+                .with_mime_type("text/markdown")
+        })
+        .collect()
+}
+
+/// Resolve a guidance resource body for a URI, or `None` for an unknown one.
+fn read_guidance_resource(uri: &str) -> Option<&'static str> {
+    GUIDANCE_RESOURCES
+        .iter()
+        .find(|(u, _, _)| *u == uri)
+        .map(|(_, _, body)| *body)
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for DocumentsServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(Implementation::new(
+            env!("CARGO_CRATE_NAME"),
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(SERVER_INSTRUCTIONS.to_string())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(
+            list_guidance_resources(),
+        ))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        match read_guidance_resource(&request.uri) {
+            Some(body) => Ok(ReadResourceResult::new(vec![
+                ResourceContents::text(body, request.uri.clone()).with_mime_type("text/markdown"),
+            ])
+            .into()),
+            None => Err(ErrorData::resource_not_found(request.uri, None)),
+        }
+    }
+}
 
 /// Serve the MCP server over stdio until the client disconnects.
 pub async fn serve_stdio(
@@ -1282,6 +1372,56 @@ mod tests {
         assert!(
             surface.iter().all(|(_, t)| !t.is_empty()),
             "every tool must have a title"
+        );
+    }
+
+    #[test]
+    fn guidance_resources_list_has_the_three_uris() {
+        // F6: the resources capability serves exactly the 3 guidance URIs.
+        let res = list_guidance_resources();
+        assert_eq!(res.len(), 3, "exactly 3 guidance resources");
+        let uris: Vec<&str> = res.iter().map(|r| r.uri.as_str()).collect();
+        for u in ["docs://overview", "docs://tools", "docs://security"] {
+            assert!(uris.contains(&u), "missing guidance resource: {u}");
+        }
+        // Every listed resource has a name and a markdown MIME type.
+        assert!(
+            res.iter()
+                .all(|r| !r.name.is_empty() && r.mime_type.as_deref() == Some("text/markdown")),
+            "resources must carry a name and markdown MIME type"
+        );
+    }
+
+    #[test]
+    fn read_guidance_resource_known_returns_body_and_unknown_is_none() {
+        // F6/M09: known URIs resolve to a body; unknown URIs -> None (the
+        // handler maps that to resource_not_found).
+        assert!(read_guidance_resource("docs://overview").is_some());
+        assert!(read_guidance_resource("docs://tools").is_some());
+        assert!(read_guidance_resource("docs://security").is_some());
+        assert!(read_guidance_resource("docs://nope").is_none());
+        assert!(read_guidance_resource("").is_none());
+    }
+
+    #[test]
+    fn get_info_advertises_tools_and_resources_and_instructions() {
+        // F6: get_info enables tools + resources capabilities and carries the
+        // hoisted SERVER_INSTRUCTIONS (single source of truth, contains
+        // classify_document).
+        let s = server(DocumentKind::Pdf);
+        let info = s.get_info();
+        assert!(
+            info.capabilities.tools.is_some(),
+            "tools capability must be advertised"
+        );
+        assert!(
+            info.capabilities.resources.is_some(),
+            "resources capability must be advertised"
+        );
+        let instr = info.instructions.as_deref().unwrap_or_default();
+        assert!(
+            instr.contains("classify_document"),
+            "instructions must mention classify_document: {instr}"
         );
     }
 
@@ -2923,5 +3063,124 @@ mod create_tests {
                 .text
                 .contains("writes are disabled")
         );
+    }
+
+    // НФ#3: `encode_write_output` (which encodes AND enforces MAX_RETURN_CHARS)
+    // must run BEFORE persistence, so an oversized result never leaves a file
+    // behind. Writer returns vec![1,2,3,4] -> base64 "AQIDBA==" = 8 chars.
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn docx_create_oversized_output_errors_and_does_not_persist() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("mcp-create-ovr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("ALLOW_WRITE_DIR", dir.to_str().unwrap()) };
+        // base64 (8 chars) exceeds MAX_RETURN_CHARS=5 -> ResourceLimit.
+        unsafe { std::env::set_var("MAX_RETURN_CHARS", "5") };
+
+        let mut create = CreateDocumentUseCase::new();
+        create
+            .register(
+                DocumentKind::Docx,
+                Arc::new(FakeWriter {
+                    result: Ok(vec![1, 2, 3, 4]),
+                    last_spec: Arc::new(Mutex::new(None)),
+                }),
+            )
+            .unwrap();
+        let s = build(create);
+        let dest = dir.join("out.docx");
+        let res = s
+            .docx_create(Parameters(params(
+                dest.to_string_lossy().into_owned(),
+                "x",
+                false,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        assert!(
+            res.content[0]
+                .as_text()
+                .unwrap()
+                .text
+                .contains("MAX_RETURN_CHARS"),
+            "expected a ResourceLimit message"
+        );
+        assert!(
+            !dest.exists(),
+            "НФ#3: oversized output must NOT persist a file"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        unsafe { std::env::remove_var("MAX_RETURN_CHARS") };
+        unsafe { std::env::remove_var("ALLOW_WRITE_DIR") };
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn docx_create_exact_cap_persists_and_over_cap_errors() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("mcp-create-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("ALLOW_WRITE_DIR", dir.to_str().unwrap()) };
+        // Writer output base64 is exactly 8 chars ("AQIDBA==").
+
+        let build_with = |result: Vec<u8>| {
+            let mut create = CreateDocumentUseCase::new();
+            create
+                .register(
+                    DocumentKind::Docx,
+                    Arc::new(FakeWriter {
+                        result: Ok(result),
+                        last_spec: Arc::new(Mutex::new(None)),
+                    }),
+                )
+                .unwrap();
+            build(create)
+        };
+
+        // Boundary (kills `>` -> `>=` on encode_write_output): base64 length
+        // EXACTLY equals MAX_RETURN_CHARS -> persists.
+        unsafe { std::env::set_var("MAX_RETURN_CHARS", "8") };
+        let s = build_with(vec![1, 2, 3, 4]);
+        let dest = dir.join("exact.docx");
+        let res = s
+            .docx_create(Parameters(params(
+                dest.to_string_lossy().into_owned(),
+                "x",
+                false,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(res.is_error, Some(false), "exact-cap output must persist");
+        assert_eq!(std::fs::read(&dest).unwrap(), vec![1, 2, 3, 4]);
+
+        // Over-cap: base64 length (8) > MAX_RETURN_CHARS=7 -> error, no file.
+        unsafe { std::env::set_var("MAX_RETURN_CHARS", "7") };
+        let s2 = build_with(vec![1, 2, 3, 4]);
+        let dest2 = dir.join("over.docx");
+        let res2 = s2
+            .docx_create(Parameters(params(
+                dest2.to_string_lossy().into_owned(),
+                "x",
+                false,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(res2.is_error, Some(true));
+        assert!(
+            res2.content[0]
+                .as_text()
+                .unwrap()
+                .text
+                .contains("MAX_RETURN_CHARS")
+        );
+        assert!(!dest2.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        unsafe { std::env::remove_var("MAX_RETURN_CHARS") };
+        unsafe { std::env::remove_var("ALLOW_WRITE_DIR") };
     }
 }

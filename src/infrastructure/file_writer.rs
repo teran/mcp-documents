@@ -123,17 +123,18 @@ pub fn validate_write_destination(
     Ok(canonical)
 }
 
-/// Create a unique temp file (unpredictable random-ish suffix, `create_new`,
-/// mode 0600) in `parent`, retrying on the rare name collision.
+/// Create a unique temp file (unpredictable crypto-random suffix, `create_new`,
+/// mode 0600) in `parent`, retrying on the rare name collision. The random
+/// component is drawn fresh on **every** attempt, so a collision retry uses a
+/// new unpredictable value (НФ#2 — never a predictable pid/nanos sequence).
 fn create_temp_file(parent: &Path) -> Result<(PathBuf, File), ExtractionError> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
     for attempt in 0..16 {
-        let name = format!(".mcp-documents-write-{pid}-{nanos}-{attempt}.tmp");
+        let mut rand = [0u8; 16];
+        getrandom::fill(&mut rand).map_err(|e| {
+            ExtractionError::Io(format!("failed to draw randomness for temp file: {e}"))
+        })?;
+        let suffix: String = rand.iter().map(|b| format!("{b:02x}")).collect();
+        let name = format!(".mcp-documents-write-{suffix}-{attempt}.tmp");
         let tmp = parent.join(&name);
         match open_options_0600().write(true).create_new(true).open(&tmp) {
             Ok(f) => return Ok((tmp, f)),
@@ -211,6 +212,28 @@ mod tests {
     }
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("mcp-fw-{tag}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn create_temp_file_uses_crypto_random_distinct_suffixes() {
+        // НФ#2: temp files get an unpredictable crypto-random suffix drawn per
+        // attempt, so two files in the same directory get distinct names and
+        // the random component is exactly 16 bytes -> 32 lowercase hex chars.
+        let dir = temp_dir("rand");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p1, f1) = create_temp_file(&dir).unwrap();
+        let (p2, f2) = create_temp_file(&dir).unwrap();
+        let n1 = p1.file_name().unwrap().to_string_lossy().into_owned();
+        let n2 = p2.file_name().unwrap().to_string_lossy().into_owned();
+        assert_ne!(n1, n2, "two temp files must get distinct names");
+        let hexlen = |n: &str| n.split('-').nth(3).unwrap().len();
+        assert_eq!(hexlen(&n1), 32, "name: {n1}");
+        assert_eq!(hexlen(&n2), 32, "name: {n2}");
+        drop(f1);
+        drop(f2);
+        let _ = std::fs::remove_file(&p1);
+        let _ = std::fs::remove_file(&p2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

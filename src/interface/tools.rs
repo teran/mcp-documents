@@ -15,6 +15,7 @@ macro_rules! source_params {
     ($(#[$meta:meta])* $name:ident { $($extra:tt)* }) => {
         $(#[$meta])*
         #[derive(Debug, rmcp::serde::Deserialize, rmcp::schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
         pub struct $name {
             /// Path to the document file.
             pub path: String,
@@ -137,6 +138,7 @@ macro_rules! create_params {
     ($(#[$meta:meta])* $name:ident { $($extra:tt)* }) => {
         $(#[$meta])*
         #[derive(Debug, rmcp::serde::Deserialize, rmcp::schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
         pub struct $name {
             /// Destination path within ALLOW_WRITE_DIR.
             pub path: String,
@@ -332,5 +334,28 @@ mod tests {
         let ok: DocxCreateParams =
             rmcp::serde_json::from_str(r#"{"path":"x","content":"hi"}"#).unwrap();
         assert!(!ok.overwrite);
+    }
+
+    #[test]
+    fn params_reject_unknown_fields() {
+        // F7: `deny_unknown_fields` — an unknown field on any param struct is a
+        // deserialization error (protocol-level), while valid params still work.
+        let err = rmcp::serde_json::from_str::<DocxCreateParams>(
+            r#"{"path":"x","content":"hi","bogus":1}"#,
+        );
+        assert!(
+            err.is_err(),
+            "docx_create params must reject unknown fields"
+        );
+
+        let err = rmcp::serde_json::from_str::<PdfInfoParams>(r#"{"path":"x","bogus":1}"#);
+        assert!(err.is_err(), "source params must reject unknown fields");
+
+        // Valid params still deserialize for both macro families.
+        let ok: DocxCreateParams =
+            rmcp::serde_json::from_str(r#"{"path":"x","content":"hi"}"#).unwrap();
+        assert!(!ok.overwrite);
+        let ok: PdfInfoParams = rmcp::serde_json::from_str(r#"{"path":"x"}"#).unwrap();
+        assert_eq!(ok.path, "x");
     }
 }
