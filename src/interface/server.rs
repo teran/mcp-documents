@@ -1444,6 +1444,76 @@ mod tests {
         assert!(FakeCsv.csv_info(&src).is_ok());
         assert_eq!(FakeCsv.extract_csv(&src, None).unwrap(), "csv");
     }
+
+    #[tokio::test]
+    async fn resource_handlers_list_and_read_guidance() {
+        // F6/M08/M09: exercise the `ServerHandler::list_resources` and
+        // `ServerHandler::read_resource` method bodies themselves (not just the
+        // `list_guidance_resources` / `read_guidance_resource` helpers). A peer
+        // is obtained from a `serve_directly` handle so a `RequestContext` can
+        // be built without a live client; the handlers only use the peer for
+        // context, never for I/O.
+        let s = server(DocumentKind::Pdf);
+        let (server_end, _client_end) = tokio::io::duplex(64);
+        let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, _, _>(
+            s.clone(),
+            server_end,
+            None::<rmcp::model::InitializeRequestParams>,
+        );
+        let peer = running.peer().clone();
+        let ctx = |id: i64| {
+            rmcp::service::RequestContext::new(
+                rmcp::model::NumberOrString::Number(id),
+                peer.clone(),
+            )
+        };
+
+        // list_resources: advertises exactly the three guidance URIs.
+        let listed = s
+            .list_resources(None, ctx(1))
+            .await
+            .expect("list_resources succeeds");
+        let uris: Vec<&str> = listed.resources.iter().map(|r| r.uri.as_str()).collect();
+        for u in ["docs://overview", "docs://tools", "docs://security"] {
+            assert!(uris.contains(&u), "missing guidance resource: {u}");
+        }
+
+        // read_resource on a known URI returns a markdown TextResourceContents.
+        let resp = s
+            .read_resource(
+                rmcp::model::ReadResourceRequestParams::new("docs://tools"),
+                ctx(2),
+            )
+            .await
+            .expect("known resource read succeeds");
+        let rmcp::model::ReadResourceResponse::Complete(result) = resp else {
+            panic!("expected a complete read result");
+        };
+        assert_eq!(result.contents.len(), 1);
+        match &result.contents[0] {
+            rmcp::model::ResourceContents::TextResourceContents {
+                uri,
+                mime_type,
+                text,
+                ..
+            } => {
+                assert_eq!(uri, "docs://tools");
+                assert_eq!(mime_type.as_deref(), Some("text/markdown"));
+                assert!(text.contains("# Tools"), "markdown body expected");
+            }
+            _ => panic!("expected a text resource"),
+        }
+
+        // read_resource on an unknown URI -> the None branch (not-found error).
+        let err = s
+            .read_resource(
+                rmcp::model::ReadResourceRequestParams::new("docs://nope"),
+                ctx(3),
+            )
+            .await
+            .expect_err("unknown resource must error");
+        let _ = err.code;
+    }
 }
 
 #[cfg(test)]

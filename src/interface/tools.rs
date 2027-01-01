@@ -358,4 +358,33 @@ mod tests {
         let ok: PdfInfoParams = rmcp::serde_json::from_str(r#"{"path":"x"}"#).unwrap();
         assert_eq!(ok.path, "x");
     }
+
+    #[test]
+    fn every_param_struct_rejects_unknown_fields() {
+        // F7: every `source_params!` / `create_params!` struct carries
+        // `deny_unknown_fields`; an unknown key is a protocol-level
+        // deserialization error for EACH generated struct (not just the two
+        // sampled above), while valid minimal params still deserialize.
+        let src = r#"{"path":"x","bogus":1}"#;
+        assert!(
+            rmcp::serde_json::from_str::<ClassifyParams>(src).is_err(),
+            "ClassifyParams must reject unknown fields"
+        );
+        assert!(rmcp::serde_json::from_str::<PdfInfoParams>(src).is_err());
+        assert!(rmcp::serde_json::from_str::<PdfExtractParams>(src).is_err());
+        assert!(rmcp::serde_json::from_str::<TextInfoParams>(src).is_err());
+        assert!(rmcp::serde_json::from_str::<TextExtractParams>(src).is_err());
+        assert!(rmcp::serde_json::from_str::<SpreadsheetInfoParams>(src).is_err());
+        assert!(rmcp::serde_json::from_str::<SpreadsheetExtractParams>(src).is_err());
+        assert!(rmcp::serde_json::from_str::<PresentationInfoParams>(src).is_err());
+        assert!(rmcp::serde_json::from_str::<PresentationExtractParams>(src).is_err());
+        assert!(rmcp::serde_json::from_str::<CsvInfoParams>(src).is_err());
+        assert!(rmcp::serde_json::from_str::<CsvExtractParams>(src).is_err());
+        let create = r#"{"path":"x","content":"hi","bogus":1}"#;
+        assert!(rmcp::serde_json::from_str::<DocxCreateParams>(create).is_err());
+
+        // Valid minimal params still deserialize for a spread of the families.
+        assert!(rmcp::serde_json::from_str::<CsvExtractParams>(r#"{"path":"x"}"#).is_ok());
+        assert!(rmcp::serde_json::from_str::<SpreadsheetExtractParams>(r#"{"path":"x"}"#).is_ok());
+    }
 }

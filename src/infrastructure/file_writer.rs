@@ -237,6 +237,25 @@ mod tests {
     }
 
     #[test]
+    fn create_temp_file_surfaces_non_collision_open_error() {
+        // A temp-file open failure that is NOT a name collision — here the
+        // "parent" is an existing file, so `parent.join(name)` cannot be opened
+        // (NotADirectory/ENOTDIR) — surfaces as an `Io` error via the fallback
+        // arm, rather than being mis-handled as a collision retry or looping.
+        let dir = temp_dir("openfail");
+        std::fs::create_dir_all(&dir).unwrap();
+        let parent_file = dir.join("not-a-dir");
+        std::fs::write(&parent_file, b"x").unwrap();
+        let err = create_temp_file(&parent_file).unwrap_err();
+        assert!(matches!(err, ExtractionError::Io(_)));
+        assert!(
+            err.to_string().contains("failed") || err.to_string().contains("mcp-documents-write"),
+            "expected a descriptive Io error, got: {err}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn write_fails_closed_when_no_root_configured() {
         let _g = lock();
         remove_var("ALLOW_WRITE_DIR");
