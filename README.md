@@ -22,6 +22,12 @@ Built in **Rust** with a **Domain-Driven / Clean Architecture**, it extracts cle
   <a href="https://github.com/teran/mcp-documents/actions/workflows/ci.yml">
     <img src="https://img.shields.io/badge/coverage-95%25%2B-green?logo=codecov" alt="Coverage">
   </a>
+  <a href="https://github.com/teran/mcp-documents/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/badge/mutation-80%25%2B-brightgreen?logo=testing-library" alt="Mutation Testing (cargo-mutants)">
+  </a>
+  <a href="https://github.com/teran/mcp-documents/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/badge/SAST-cargo%20audit%2Fdeny-blue?logo=snyk" alt="SAST / Dependency Audit">
+  </a>
   <a href="https://github.com/teran/mcp-documents">
     <img src="https://img.shields.io/github/languages/code-size/teran/mcp-documents" alt="Code Size">
   </a>
@@ -39,6 +45,7 @@ Built in **Rust** with a **Domain-Driven / Clean Architecture**, it extracts cle
 - 🔍 **Real per-page PDF classification** — `pdf-inspector` classifies each page, so the PDF type is accurate: `TextBased`, `Scanned`, `ImageBased` or `Mixed`, along with the exact pages needing OCR.
 - 🖼️ **OCR for scanned PDFs** — scanned/image-only **PDF** pages routed through a pluggable OCR provider (reference: **`tesseract-rs`** with **embedded tessdata** — English + Russian — no external process or system Tesseract). OCR is **real bounded page-parallel**, gated behind the `ocr-native` feature (default OFF). Non-PDF formats go straight through `anydoc` (no OCR).
 - 🗂️ **Ranges** — per-format ranges select a subset: PDF `page_range`, doc/docx/rtf `word_range`, xls/xlsx `sheet`+`row_range`, ppt/pptx `slide_range` (`.ppt` whole-doc only), csv `row_range`.
+- ✍️ **`docx_create` (mutating)** — generate a `.docx` from Markdown and write it to `path` within `ALLOW_WRITE_DIR` (optional `title`/`author`/`overwrite`; atomic write, no silent overwrite). The only mutating tool in the surface.
 - 🔌 **Pluggable architecture** — domain & application layers are decoupled from the MCP framework and the document libraries, making the OCR provider and even each extraction engine swappable.
 - 📦 **Single self-contained binary** — zero runtime system dependencies; OCR (vendored Tesseract) and PDF rendering are embedded/static so nothing needs to be installed at runtime. (The binary dynamically links glibc/libstdc++ only.)
 - 🧪 **Tested** — 95%+ line-coverage target on the default build (85%+ on the `ocr-native` build) enforced via `cargo llvm-cov` on a bare CI runner.
@@ -193,10 +200,11 @@ The tool surface is **per-format**: one generic classifier plus, for each suppor
 | `ppt_info` / `ppt_extract_markdown` | Slide count / extract a `.ppt` (whole document; **no** slide range for legacy binary `.ppt`). |
 | `pptx_info` / `pptx_extract_markdown` | Slide count / extract a `.pptx`; optional `slide_from`/`slide_to`. |
 | `csv_info` / `csv_extract_markdown` | CSV metadata (rows, columns, header) / extract a CSV as a Markdown table (streaming); optional `row_from`/`row_to` over data rows (header always shown). |
+| `docx_create` | **Mutating** — generate a `.docx` from Markdown `content` and write it to `path` (within `ALLOW_WRITE_DIR`); optional `title`/`author`/`overwrite`. Returns `{ path, kind, bytes_written, overwritten }`. |
 
 **Common parameters:** every tool accepts a file **`path`** and optionally base64 **`bytes`** (used when the client passes the file content to the model; takes precedence over `path`). The `*_info` and `classify_document` tools return JSON; the `*_extract_markdown` tools return **Markdown only** — there are no plain-text tools. See [`SPEC.md`](./SPEC.md) §8.2 for details.
 
-**Annotations:** every tool is **read-only** (it only reads/parses the given document and never modifies its environment) and is declared with explicit per-tool Annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`) plus a human-readable `title` and per-tool usage guidance in its description. See [`SPEC.md`](./SPEC.md) §8.2 (M04).
+**Annotations:** every **read-only** tool is read-only (it only reads/parses the given document and never modifies its environment) and is declared with explicit per-tool Annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`) plus a human-readable `title` and per-tool usage guidance in its description. The one **mutating** tool, **`docx_create`**, is declared with `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: true` (it writes a generated file; `overwrite: true` re-creates deterministically). See [`SPEC.md`](./SPEC.md) §8.2 (M04) and §16.
 
 ### Using documents with MCP clients (e.g. opencode)
 
@@ -213,6 +221,7 @@ Read this before exposing the server beyond a trusted local MCP client.
 
 - **Arbitrary file read by design.** The tools read **local file paths** (`path`). This server is intended to run on a machine the MCP client trusts — an untrusted MCP client (or one steered by untrusted prompt injection) can read any file the process user can read. This is an **arbitrary-file-read** boundary; treat the client as trusted.
 - **`ALLOW_ROOT_DIR` restricts the read scope.** Every `path` is **canonicalized** (symlinks resolved; a leading `~` is expanded to your home directory) and must fall within `ALLOW_ROOT_DIR`. The default on Unix is **`~/Documents`** (falling back to `/` when the home directory is unavailable) — the server reads your documents folder out of the box. Set `ALLOW_ROOT_DIR` to a specific directory to narrow (or `/` to widen) what can be read; paths outside it are rejected.
+- **`ALLOW_WRITE_DIR` restricts the write scope (`docx_create`).** Generated `.docx` files are written only within this separate root (default `ALLOW_ROOT_DIR` if unset; **fail-closed** — writes disabled — if neither is set). Writes are **atomic** (temp file + `fsync` + `rename`) and **never silently overwrite** an existing file unless `overwrite: true` (`O_EXCL`). **Least-privilege caveat:** because `ALLOW_WRITE_DIR` defaults to `ALLOW_ROOT_DIR`, the read root becomes a write root unless you set a **distinct** `ALLOW_WRITE_DIR` — for any deployment enabling create tools, set a separate write root so writes can't target the documents you also read (opt-in separation, not enforced).
 - **TOCTOU / symlink hardening.** Path files are **opened with `O_NOFOLLOW`** and `fstat`'d on the **same descriptor**, so a symlink or a file that changes between validation and read cannot redirect or race past the size check / root gate.
 - **Input size cap.** `MAX_INPUT_BYTES` (default 250 MiB) caps the input size — enforced for paths (file size via `fstat`) and for `bytes` **before** base64 decode — so an oversized input becomes a `ResourceLimit` tool-level error rather than an OOM.
 - **Decompression cap.** `MAX_DECOMPRESSED_BYTES` (default 256 MiB) caps each decompressed archive member (e.g. a PPTX slide part), guarding against zip/decompression bombs.
@@ -235,6 +244,8 @@ All settings have safe defaults and no framework prefix. They are read at call t
 | `MAX_RETURN_CHARS` | `50_000_000` | Safety-net cap on the returned size of an extraction (doc/docx/rtf `word_range`, ppt/pptx, csv, xls/xlsx). Exceeding → `ResourceLimit`. |
 | `MAX_DECOMPRESSED_BYTES` | `256 * 1024 * 1024` (256 MiB) | Cap on the decompressed size of a single archive member (e.g. a PPTX slide part) — guards against decompression bombs. Exceeding → `ResourceLimit`. |
 | `ALLOW_ROOT_DIR` | `~/Documents` (Unix; `/` fallback if no home) | Every `path` is canonicalized (leading `~` expanded) and must be within this root; paths outside are rejected. |
+| `ALLOW_WRITE_DIR` | `ALLOW_ROOT_DIR` (if unset); **fail closed** (writes disabled) if neither set | Every `docx_create` destination `path` is canonicalized and must be within this root; paths outside are rejected. Never defaults writes to `/`. **Caveat:** because it defaults to `ALLOW_ROOT_DIR`, the read root becomes a write root unless you set a **distinct** `ALLOW_WRITE_DIR` — separate the write root for least-privilege separation (opt-in, not enforced). |
+| `MAX_OUTPUT_BYTES` | `250 * 1024 * 1024` (250 MiB) | Cap on a generated file's size (e.g. `docx_create` output). Exceeding → `ResourceLimit`. |
 | `LOG_LEVEL` | *(unset)* | Enables logging and sets the level (e.g. `info`, `debug`). Unset ⇒ logging disabled (stdio writes to a file). |
 | `LOG_FILENAME` | `mcp-documents.log` | Log file path (stdio writes to a **file**, never stdout); the file is created with mode `0600`. |
 | `LOG_FORMAT` | `text` | Log format: `text` (default) or `json`. |
@@ -285,7 +296,7 @@ Refer to [`SPEC.md`](./SPEC.md) §5.2 for the full module map.
 
 - **Round 1 (done):** PDF classification, per-page extraction, OCR routing — shipped as a single self-contained binary.
 - **Round 2 (done):** Multi-format support — per-format tools for MS Office (Word/Excel/PowerPoint) + RTF/CSV, with a dedicated adapter per format (`pdf-inspector`, `calamine`, `csv`, `zip`+`quick-xml`) and `anydoc` for the word/legacy fallbacks.
-- **Next (candidate):** OCR quality, further backpressure/large-file streaming, optional HTTP transport.
+- **Next (candidate):** remaining `*_create` tools (`xlsx`/`pptx`/`rtf`/`pdf` — see [`SPEC.md`](./SPEC.md) §16), OCR quality, further backpressure/large-file streaming, optional HTTP transport. (`docx_create` is already shipped.)
 
 ---
 

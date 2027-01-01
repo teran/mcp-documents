@@ -20,7 +20,6 @@ pub mod table;
 pub mod text_doc;
 pub mod write;
 
-#[cfg(not(feature = "ocr-native"))]
 pub mod noop_ocr;
 #[cfg(feature = "ocr-native")]
 pub mod tesseract_ocr;
@@ -37,6 +36,8 @@ pub use presentation::AnyDocPresentationReader;
 pub use spreadsheet::CalamineSpreadsheetReader;
 pub use text_doc::AnyDocTextReader;
 pub use write::{DocxWriter, make_writer};
+
+pub use noop_ocr::{UnavailableOcrProvider, degrade_ocr, write_file_atomic};
 
 #[cfg(not(feature = "ocr-native"))]
 pub use noop_ocr::make_ocr;

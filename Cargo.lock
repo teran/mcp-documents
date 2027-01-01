@@ -1859,6 +1859,7 @@ dependencies = [
  "calamine",
  "csv",
  "docx-rs",
+ "getrandom 0.3.4",
  "libc",
  "pdf-inspector",
  "pdf-render",

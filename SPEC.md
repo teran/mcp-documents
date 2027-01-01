@@ -23,7 +23,7 @@ PDF+OCR was the founding capability; multi-format support is now a natural exten
 
 ## 2. Non-Goals
 
-- ❌ No editing of existing documents, no conversion *to* PDF, and no **binary** `.xls`/`.ppt` generation. **Document generation** (`docx`/`xlsx`/`pptx`/`pdf`/`rtf`) is out of scope for the **current** read-only implementation — it is a **planned R3 feature**, designed in §16, not part of the shipped read-only server.
+- ❌ No editing of existing documents, and no conversion *to* PDF beyond the planned `pdf_create` tool. **`docx` generation (`docx_create`) IS part of the shipped server** (see §16). The remaining **`xlsx`/`pptx`/`rtf`/`pdf` generation tools** (`xlsx_create`/`pptx_create`/`rtf_create`/`pdf_create`) are a **planned R3 feature** (§16, Phases 2–5). **Binary `.xls`/`.ppt` generation** remains out of scope (§16.2) — no binary OLE writing.
 - ❌ No rendering / thumbnailing of pages (except the internal page→bitmap step needed for OCR).
 - ❌ No network service / HTTP transport (stdio only for now).
 - ❌ **No external OCR process or system OCR at runtime** — OCR runs via `tesseract-rs` with its `embed-tessdata` feature (Tesseract+Leptonica vendored and compiled at build time; language data **embedded in the binary**). Nothing is shelled out; no system `tesseract` / `libtesseract` / `libleptonica` / `tessdata` is required at runtime.
@@ -173,7 +173,8 @@ mcp-documents/
 │   │   ├── ranges.rs           # resolve_range (inclusive-from/exclusive-to, 0-based)
 │   │   ├── result.rs           # ExtractionResult, ExtractedPage, PageSource, PageBitmap, Source, merge_pages
 │   │   ├── error.rs            # ExtractionError (domain error)
-│   │   └── ports.rs            # DocumentExtractor, PdfTextSource, TextDocumentReader, SpreadsheetReader, PresentationReader, CsvReader, OcrProvider, PdfPageRenderer
+│   │   ├── ports.rs            # DocumentExtractor, PdfTextSource, TextDocumentReader, SpreadsheetReader, PresentationReader, CsvReader, OcrProvider, PdfPageRenderer
+│   │   └── write.rs            # DocumentSpec, DocumentContent, WriteOptions, DocumentWriter (write port)
 │   │
 │   ├── application/            # APPLICATION LAYER — use cases (may use tokio::task)
 │   │   ├── mod.rs
@@ -182,7 +183,8 @@ mcp-documents/
 │   │   ├── text_doc.rs           # TextDocUseCase (doc/docx/rtf word ranges)
 │   │   ├── spreadsheet.rs        # SpreadsheetUseCase (xls/xlsx sheets)
 │   │   ├── presentation.rs       # PresentationUseCase (ppt/pptx slides)
-│   │   └── csv.rs                # CsvUseCase (streaming)
+│   │   ├── csv.rs                # CsvUseCase (streaming)
+│   │   └── create_document.rs    # CreateDocumentUseCase (write path — docx_create)
 │   │
 │   ├── infrastructure/         # INFRASTRUCTURE — adapters
 │   │   ├── mod.rs
@@ -197,7 +199,11 @@ mcp-documents/
 │   │   ├── file_reader.rs         # file read + input/ALLOW_ROOT_DIR validation
 │   │   ├── error_map.rs           # library errors → ExtractionError
 │   │   ├── noop_ocr.rs            # NoopOcrProvider (OCR off)
-│   │   └── tesseract_ocr.rs       # TesseractOcrProvider (ocr-native only)
+│   │   ├── tesseract_ocr.rs       # TesseractOcrProvider (ocr-native only)
+│   │   ├── file_writer.rs         # write-side validation/persistence (canonicalize_within_write_dir, write_bytes_atomic)
+│   │   └── write/                 # DocumentWriter adapters (write path — docx_create)
+│   │       ├── mod.rs             # make_writer(kind) + catch_unwind_write wrapper
+│   │       └── docx.rs            # DocxWriter (docx-rs — docx_create)
 │   │
 │   └── interface/              # INTERFACE/ADAPTER — MCP server + CLI
 │       ├── mod.rs
@@ -465,19 +471,22 @@ The surface is **per-format**: one generic classifier plus, for each supported f
 | `ppt_info` / `ppt_extract_markdown` | `path` / `bytes` (+ `slide_from?`, `slide_to?`; **ignored for `.ppt`**) | `{ kind, slide_count }` / Markdown |
 | `pptx_info` / `pptx_extract_markdown` | `path` / `bytes` (+ `slide_from?`, `slide_to?`) | `{ kind, slide_count }` / Markdown |
 | `csv_info` / `csv_extract_markdown` | `path` / `bytes` (+ `row_from?`, `row_to?`) | `{ kind, row_count, column_count, header }` / Markdown table |
+| `docx_create` | `path` (dest within `ALLOW_WRITE_DIR`), `content` (Markdown), `title?`/`author?`/`overwrite?` | `{ path, kind, bytes_written, overwritten }` — **mutating** (writes a generated `.docx`) |
 
 Ranges are 0-based, inclusive-from / exclusive-to, resolved and clamped by `domain::ranges::resolve_range`; `from > to` is a `Malformed` request. Params structs derive `serde::Deserialize` + `schemars::JsonSchema`. The removed tools (`classify_pdf`, `extract_pdf`, `extract_pdf_text`, `extract_document`) are **gone** — use `classify_document` + the matching `<format>_info` / `<format>_extract_markdown` tool.
 
-**Create tools (planned — §16):** a planned R3 extension adds per-format `*_create` tools (`rtf_create`, `docx_create`, `xlsx_create`, `pptx_create`, `pdf_create`) that generate documents from a neutral content spec and write them within `ALLOW_WRITE_DIR`. These are **mutating** tools (`readOnlyHint: false`, `openWorldHint: true`, `destructiveHint: true` for the overwrite capability), unlike the 19 read-only tools above. See §16.
+**Create tools:** **`docx_create` is implemented and shipped** (Phase 1 — §16): a **mutating** tool (`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: true`) that writes a generated `.docx` within `ALLOW_WRITE_DIR`. The remaining per-format `*_create` tools (`rtf_create`, `xlsx_create`, `pptx_create`, `pdf_create`) are **planned** (Phases 2–5, §16). All five are **mutating** (unlike the 19 read-only tools above). See §16.
 
 #### Annotations and per-tool guidance (M04)
 
-Every **read-only** tool is read-only: it only reads/parses a document at the given `path`/`bytes` and never modifies its environment (the planned `*_create` tools in §16 are mutating and are **not** covered by this statement). Consequently each read-only tool is declared with explicit per-tool **Annotations** (via the `rmcp` `#[tool(annotations(...))]` attribute) so clients can trust them without guessing:
+Every **read-only** tool is read-only: it only reads/parses a document at the given `path`/`bytes` and never modifies its environment. The shipped **`docx_create`** tool (and the planned `*_create` tools in §16) is **mutating** and is **not** covered by this statement. Consequently each read-only tool is declared with explicit per-tool **Annotations** (via the `rmcp` `#[tool(annotations(...))]` attribute) so clients can trust them without guessing:
 
 - `readOnlyHint: true` — the tool never modifies its environment.
 - `destructiveHint: false` — no destructive/write behavior (meaningful only when `readOnlyHint` is false).
 - `idempotentHint: true` — repeating a call with the same arguments has no additional effect.
 - `openWorldHint: false` — the tool's domain of interaction is closed (only the files/bytes passed in).
+
+`docx_create` instead carries **mutating** annotations (`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: true`) — see §16.8 for the full write-annotation rationale.
 
 Each tool also carries a human-readable `title` and an extended per-tool `description` that doubles as its **per-tool guidance**: which format it handles, the `path` (within `ALLOW_ROOT_DIR`) vs base64 `bytes` input source, any applicable range params, Markdown-only output, and the read-only/safety caveat. The MCP spec has **no per-tool `instructions` field** — `instructions` is server-level only (carried by the `#[tool_handler(...)]`). Per-tool model guidance is therefore delivered through `description` (plus `title`/`annotations.title`), which the model sees as the authoritative usage note for each tool.
 
@@ -545,7 +554,10 @@ The OCR engine is **vendored/compiled into the binary at build time** and the re
 
 ### 10.1 Trust model
 
+> **The server is read-write:** reads are scoped to `ALLOW_ROOT_DIR`; the shipped `docx_create` writes are scoped to the separate, fail-closed `ALLOW_WRITE_DIR` (see the write bullet below and §16.7). The read-only trust model below still governs all read/parse tools.
+
 - **Path access:** treat `path` inputs as untrusted (MCP clients may be driven by untrusted prompts). The server **canonicalizes** every path (resolving symlinks and expanding a leading `~`) and **restricts reads to `ALLOW_ROOT_DIR`** (default `~/Documents` on Unix, `/` fallback when no home). Path files are opened with **`O_NOFOLLOW`** and `fstat`'d on the same descriptor, closing the check/read TOCTOU. This is an **arbitrary-file-read-by-design** boundary: an untrusted client (or one steered by prompt injection) can read any file within `ALLOW_ROOT_DIR` that the process user can read. The MCP client is assumed trusted.
+- **Write access (`docx_create`):** writes are scoped to a **separate `ALLOW_WRITE_DIR`** (default `ALLOW_ROOT_DIR` if unset; **fail-closed** — writes disabled — if neither is set). Destinations are canonicalized (`canonicalize_within_write_dir`), pre-checked with `symlink_metadata` (rejecting existing/symlink/non-regular destinations), persisted **atomically** (temp `create_new` + `fsync` + `rename`/`hard_link`; the final component is never followed), and **never silently overwritten** (`create_new`/`hard_link`-`AlreadyExists` unless `overwrite: true`). (The write destination relies on this create_new/rename/hard_link construction rather than an fd-based `O_NOFOLLOW` open — see §16.7.) The write root is deliberately separate from the read root for least-privilege separation (§16.7).
 - **Size limits:** `MAX_INPUT_BYTES` (default 250 MiB) caps input size — enforced **before** base64 decode and before/while reading a path file. Exceeding → `ExtractionError::ResourceLimit` → tool-level error, never an OOM.
 - **Bytes mode:** prefer content-based detection over trusting a caller-supplied extension (extension is only a fallback for contentless formats like CSV).
 - **Encrypted files:** return `Encrypted` without attempting to bypass.
@@ -579,7 +591,7 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 
 | Aspect | Value |
 |--------|-------|
-| **Purpose & role** | MCP server that extracts text/Markdown from documents (PDF with OCR, MS Office, RTF, CSV, ODF/EPUB) shipped as a single self-contained binary. Its single primary job is a **local, read-only arbitrary-file-read-and-parse** tool: it reads documents from the local filesystem (`ALLOW_ROOT_DIR`) or decodes caller-supplied base64 `bytes`, and returns Markdown/JSON. |
+| **Purpose & role** | MCP server that extracts text/Markdown from documents (PDF with OCR, MS Office, RTF, CSV, ODF/EPUB) shipped as a single self-contained binary. Its primary job is a **local, read-write arbitrary-file-read-and-parse** tool with one mutating write tool: it reads documents from the local filesystem (`ALLOW_ROOT_DIR`) or decodes caller-supplied base64 `bytes`, returns Markdown/JSON, and — via `docx_create` — writes generated `.docx` files within `ALLOW_WRITE_DIR`. |
 | **Callers** | A **local stdio MCP client** (editor/agent host — assumed trusted, per §10.1), and the bundled **CLI** (`classify`/`extract` subcommands). Both hold the privilege of the process user; neither is a remote client. |
 | **External systems** | **None.** No upstream APIs, registries, datastores, or network egress from the core library. The only "external" surface is the **local filesystem** (`ALLOW_ROOT_DIR` + the tessdata cache dir) and the process's own CPU/memory for rendering/OCR. |
 | **Data** | Arbitrary user documents (PDF, doc/docx/rtf, xls/xlsx, ppt/pptx, csv, ODF/EPUB) read from `ALLOW_ROOT_DIR` or decoded from base64 `bytes`; plus OCR tessdata materialized to a per-user cache dir. |
@@ -592,7 +604,7 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 
 **Boundary crossings (STRIDE applied to this domain):** client→server (path/bytes/ranges from a compromised or prompt-injection-steered host); server→filesystem (path validation + read against a hostile local tree — symlink escape / TOCTOU); server→document parsers (raw file bytes → malformed/encrypted document → panic, decompression bomb, giant pixmap, resource exhaustion); parsers→server (extracted text/bitmaps → CPU/memory exhaustion DoS, no egress); server→client (Markdown/JSON output → integrity of returned content).
 
-**Threat model statement:** with **no network and no external system**, the dominant threats are (1) **unauthorized/hostile file disclosure** via a prompt-injection-steered client, bounded only by `ALLOW_ROOT_DIR` and the process user's OS permissions; (2) **resource-exhaustion DoS** (decompression bombs, giant render pixmaps, OCR fan-out); (3) **parser crashes/panics** from malformed documents. The C-I-A consequence of a fully compromised client is bounded read access to `ALLOW_ROOT_DIR` files readable by the process user — the **documented, accepted trust model** (§10.1), not a bug.
+**Threat model statement:** with **no network and no external system**, the dominant threats are (1) **unauthorized/hostile file disclosure** via a prompt-injection-steered client, bounded only by `ALLOW_ROOT_DIR` and the process user's OS permissions; (2) **unauthorized writes / file overwrite** via the shipped `docx_create`, bounded by the fail-closed `ALLOW_WRITE_DIR` and the no-silent-overwrite (`O_EXCL`) rule; (3) **resource-exhaustion DoS** (decompression bombs, giant render pixmaps, OCR fan-out, oversized generated output via `MAX_OUTPUT_BYTES`); (4) **parser crashes/panics** from malformed documents. The C-I-A consequence of a fully compromised client is bounded read access to `ALLOW_ROOT_DIR` files and bounded writes within `ALLOW_WRITE_DIR` by the process user — the **documented, accepted trust model** (§10.1), not a bug.
 
 #### (c) Data sensitivity classification → C-I-A requirements
 
@@ -603,7 +615,7 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 | tessdata cache (`~/.cache/mcp-documents/tessdata`, `/cache`) | **Public/non-secret** | No confidentiality need | Size-checked at startup (idempotent, self-healing) | Startup fast-path; rewrite-on-mismatch failure-tolerant |
 | Tool output (Markdown/JSON) | **Restricted-derived** | Returns doc content to trusted client (intended sink) | **MUST** be bounded by `MAX_RETURN_CHARS` (50M) | Bounded return prevents memory blowup |
 
-**Derived requirements:** **Confidentiality** — reads are *confined, not encrypted*: no remote party, nothing persisted → encryption-at-rest (X04) not applicable; control is access scoping (path allowlist + OS ACLs); content never logged. **Integrity** — extraction deterministic and complete-or-fail; no mutating tools (all read-only), so X02 idempotency and S12 HITL not required (all tools `readOnlyHint:true`). **Availability** — every resource cap → `ExtractionError::ResourceLimit` (tool-level, never crash); every parser call wrapped in `catch_unwind`.
+**Derived requirements:** **Confidentiality** — reads are *confined, not encrypted*: no remote party, nothing persisted → encryption-at-rest (X04) not applicable; control is access scoping (read allowlist + OS ACLs); content never logged. **Integrity** — extraction deterministic and complete-or-fail; the shipped `docx_create` write tool requires **X02 idempotency** (deterministic generation; `overwrite=true` makes re-creation idempotent) and **S12 HITL** (`destructiveHint: true`), while the 19 read-only tools stay `readOnlyHint:true`; writes are atomic (temp + `fsync` + `rename`) and never silently overwritten (`O_EXCL`). **Availability** — every resource cap → `ExtractionError::ResourceLimit` (tool-level, never crash); every parser call wrapped in `catch_unwind`.
 
 #### (d) Domain-specific attack vectors (beyond generic S01–S13) → requirements
 
@@ -620,7 +632,7 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 | D9 | `MAX_RETURN_CHARS` blowup (enormous "word"/row) | Output memory blowup | Cap returned output at `MAX_RETURN_CHARS` (50M) for all extractors → `ResourceLimit` | ✅ default 50M (config.rs); applied per §10.1 |
 | D10 | Prompt injection steering file reads (hardens S07) | Expanded disclosure within root | Treat all document content as untrusted data; must not influence path resolution/routing/bypass `ALLOW_ROOT_DIR`; content is data-only, never re-executed as path/command | ✅ content is data-only; no egress/shell-out; routing uses operator `path`/`bytes` |
 | D11 | Confidence/classification confusion (trusting extension) | Wrong parser on hostile bytes | Prefer content-based/magic-byte detection (`.ppt` vs `.pptx` via `PK\x03\x04`); extension only fallback (CSV) | ✅ `is_pptx` magic-byte (presentation.rs); §10.1 |
-| D12 | Supply chain / build-time poisoning (hardens S13) | Compromised binary | Pin `rus.traineddata` SHA-256; pin base images by digest; vendor/compile Tesseract+Leptonica at build time; no runtime download/shell-out | ✅ pinned SHA-256 + digest-pinned images; vendored |
+| D12 | Supply chain / build-time poisoning (hardens S13) | Compromised binary | Pin `rus.traineddata` SHA-256; vendor/compile Tesseract+Leptonica at build time; no runtime download/shell-out (base-image digest pinning is **N/A** — no container image; the server is a Local stdio-only process) | ✅ pinned SHA-256 + vendored build; no runtime download/shell-out |
 
 #### (e) Filled auditor checklist (S14)
 
@@ -630,10 +642,74 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 - [x] Domain-specific attack vectors identified beyond generic S01–S13 (D1–D12).
 - [x] Each vector mapped to a concrete requirement with implementation status.
 - [x] S02 redaction and L05 no-secrets-in-logs confirmed for this domain's data (content never logged; no credentials exist).
-- [x] Destructive ops flagged `destructiveHint` with HITL (S12) — N/A, all tools read-only.
-- [x] Mutating tools carry real idempotency (X02) — N/A, no mutating tools.
+- [x] Destructive ops flagged `destructiveHint` with HITL (S12) — **APPLIES** to `docx_create` (`destructiveHint: true` → S12 HITL trigger).
+- [x] Mutating tools carry real idempotency (X02) — **APPLIES** to `docx_create` (deterministic generation; create-only without `overwrite` is not idempotent, with `overwrite=true` it is).
 - [x] Filesystem access scoped per S04 + extended (D1/D2/D11).
 - [x] Audit produced by the `security` agent and embedded verbatim (S14, absence = N38).
+
+#### (f) Write-surface domain security audit (S14 re-run — shipped `docx_create`)
+
+> The §10.3 audit above was written for a read-only server. This write-surface re-run (required by §16.7) layers the S14 methodology onto the shipped `docx_create` tool. It is **additive** — it hardens the write path with concrete, verified mitigations and never weakens the read-side model.
+
+##### (f)(i) Write-side trust boundaries
+
+Adding writes extends the §10.3(b) trust model from *arbitrary-file-read* to *read-write*. The relevant new boundary is **server process → `ALLOW_WRITE_DIR` tree** (write destination):
+
+| Trust zone | Trust | What crosses the write boundary |
+|---|---|---|
+| MCP client / model host | **Trusted by design** (may be prompt-injection-steered) | `path`, `content` (Markdown), `title`/`author`, `overwrite` |
+| Server process (this binary) | Enforcement boundary | validates + persists generated bytes |
+| `ALLOW_WRITE_DIR` tree | **Untrusted tree** (may be shared/hostile) | generated `.docx` bytes persisted at a canonical destination |
+
+The write destination is a **separate, fail-closed root** from `ALLOW_ROOT_DIR` (config.rs `allowwrite_roots` returns `None` unless `ALLOW_WRITE_DIR` or an explicit `ALLOW_ROOT_DIR` is set → writes disabled). This is least-privilege separation (§16.6/§16.7).
+
+##### (f)(ii) Write-side threat model (STRIDE applied to the write boundary)
+
+Realistic attackers: **(a)** a prompt-injection-steered MCP client (the trusted-by-design caller, now with write capability), **(b)** a **hostile local user** who can pre-create files/symlinks inside the `ALLOW_WRITE_DIR` tree (the untrusted tree is writable by the process user and possibly others).
+
+| STRIDE | Attack | Impact | Status in code |
+|---|---|---|---|
+| **S**poofing | Client claims a destination it shouldn't reach (outside root) | Write outside the allowlist | ✅ `canonicalize_within_write_dir` (file_writer.rs) rejects outside-root → `Io` |
+| **T**ampering | Silent overwrite of an existing file / write-through a symlink | Data loss / redirect of write outside root | ✅ no silent overwrite (D-W1); symlink destination rejected |
+| **R**epudiation | No record of a destructive write | Undetectable unauthorized create/overwrite | ✅ L08 access log records `docx_create` with `path`/`overwrite`/`request_id` |
+| **I**nformation disclosure | Generated **content** or its **base64** leaking into logs | Restricted content persisted **and** logged (violates L05/SEC02) | ✅ access log logs only a **length** (`content_len`), never content/base64 |
+| **D**enial of service | Huge generated file; temp-name collision; read-only dir | Output bloat / failed write / crash | ✅ `MAX_OUTPUT_BYTES` cap; temp collision retry; catch_unwind |
+| **E**levation | Write escaping the process user's rights | — | N/A: writes run as the process user; scoped by OS ACLs + `ALLOW_WRITE_DIR` |
+
+**Threat-model statement:** with no network and no external system, the write surface adds one dominant threat — **unauthorized or mis-scoped file creation/overwrite within `ALLOW_WRITE_DIR` by a compromised/hostile caller**, bounded by the fail-closed root, the no-silent-overwrite rule, and atomic persist; plus **restricted-content disclosure via logging**, which the code already avoids by logging lengths, not content. The C-I-A consequence of a fully compromised client is bounded **writes** of generated (inert) documents within `ALLOW_WRITE_DIR` by the process user — the documented, accepted trust model (§10.1/§16.7), not a bug.
+
+##### (f)(iii) C-I-A for generated documents
+
+| Data class | Sensitivity | Confidentiality (C) | Integrity (I) | Availability (A) |
+|---|---|---|---|---|
+| Generated `.docx` content (may be PII/financial/legal) | **Restricted** | persisted within `ALLOW_WRITE_DIR` with **mode 0600**; **never logged** (content or base64) — only `content_len`; returned base64 is the **intended client sink**, not a log | **atomic persist** (temp + `fsync` + `rename`/`hard_link`); **no silent overwrite** (`create_new`/`hard_link`-AlreadyExists); deterministic regeneration (X02) | bounded by `MAX_OUTPUT_BYTES` (250 MiB) and base64 return capped by `MAX_RETURN_CHARS` → `ResourceLimit`; writer panic isolated → `ExtractionError::Write` |
+| Temp atomic-write files | **Internal/transient** | mode 0600, `create_new` | removed on error/crash-path | `create_new` collision retry |
+
+##### (f)(iv) Write-specific attack vectors → requirements (verified)
+
+| # | Write vector | Threat/impact | Mitigation | Status in code |
+|---|---|---|---|---|
+| D-W1 | **No silent overwrite / symlink write-through** (hardens S12/S28) | Overwrite a file the client didn't mean to replace; write through a terminal symlink to an out-of-root target | `validate_write_destination` rejects existing non-`overwrite` dest and any symlink/dir dest; `!overwrite` uses `hard_link`→`AlreadyExists`; `overwrite` uses `rename` (replaces the entry, does not follow a terminal symlink); temp created with `create_new(true)` (never follows a symlink) | ✅ (mechanism is `create_new` on the **temp** + `hard_link`-`AlreadyExists` on the **dest**, not `O_EXCL` on the dest itself — functionally equivalent) |
+| D-W2 | **Write TOCTOU** (hardens S28) | Destination swapped to a symlink between validation and persist → redirect outside root | Final component never followed: `create_new` temp + `rename`/`hard_link` semantics + `symlink_metadata` pre-check. **No `O_NOFOLLOW`/same-fd `fstat` on the destination** (read side only). Parent-chain swap after canonicalize remains the residual, low-likelihood TOCTOU | ⚠️ **partial** — safe by construction for the final component; the SPEC's literal "O_NOFOLLOW + fstat-on-the-same-fd" claim (§10.1/§16.7) is **not implemented on the write destination**; only a `symlink_metadata` pre-check exists |
+| D-W3 | **Unpredictable temp-name / temp symlink attack** | Hostile local user pre-creates the temp name → DoS or (if followed) redirection | `create_new(true)` refuses any existing path incl. symlink; retry; name = pid/subsec/attempt | ⚠️ **partial** — suffix is **not cryptographically random** (timestamp+pid+attempt); `create_new` still blocks symlink following |
+| D-W4 | **Oversized generated file** (hardens D2/D9) | Output bloat / OOM | `CreateDocumentUseCase::write` caps at `MAX_OUTPUT_BYTES` → `ResourceLimit` | ✅ |
+| D-W5 | **Writer panic** (hardens D8) | Process abort on a misbehaving writer | `catch_unwind_write` → `ExtractionError::Write` | ✅ |
+| D-W6 | **Content injection into generated XML/RTF** (S18) | Generated doc becomes executable/markup | `docx-rs` XML-escapes run text; content is **data-only**, never re-executed or used for routing | ✅ for `docx` (hand-built `rtf`/`pptx`/`pdf` writers are planned and must re-apply this per §16.5) |
+| D-W7 | **Write root defaults unsafely** | Writes default to `/` or world-writable | `allowwrite_roots()` returns `None` unless `ALLOW_WRITE_DIR`/explicit `ALLOW_ROOT_DIR` set → **fail-closed**; no create defaults to `/` | ✅ |
+| D-W8 | **Restricted content in logs / audit** (L05/SEC02) | Generated content or its base64 leaked to the log | Access log logs `path`, `content_len` (a length), presence flags, `overwrite`, `request_id` — **never content or base64**; base64 `bytes_written` returned **only in the tool output** | ✅ |
+
+##### (f)(v) Filled auditor checklist (write surface)
+
+- [x] Write-side trust zones & boundary (server→`ALLOW_WRITE_DIR`) enumerated.
+- [x] Concrete write threat model (STRIDE on the write boundary) recorded.
+- [x] Generated-document data class classified with C-I-A (Restricted; 0600; never logged; atomic+idempotent; `MAX_OUTPUT_BYTES`).
+- [x] Write-specific attack vectors identified beyond the read baseline (D-W1…D-W8).
+- [x] Each vector mapped to a concrete, code-verified requirement.
+- [x] No-secrets/content-in-logs (L05/SEC02) confirmed for the write path (length-only logging; base64 only in tool output).
+- [x] Destructive write flagged `destructiveHint: true` → S12 HITL trigger.
+- [x] Mutating tool carries real idempotency (X02): deterministic generation; `overwrite=true` re-creation idempotent.
+- [x] Filesystem write scoped per S28 + `ALLOW_WRITE_DIR` (fail-closed) — with the ⚠️ partial on O_NOFOLLOW/fstat (D-W2) and temp randomness (D-W3) noted above.
+- [x] Audit produced by the security agent and embedded verbatim (S14, absence = N38).
 
 ### 10.4 Logging (L01–L11)
 
@@ -649,11 +725,13 @@ This is a **Local (stdio-only)** server, so logging follows the **stdio** transp
 - **L08 (access log):** every `tools/call` emits an `info`-level access-log line (start + end) with `tool`, redacted `args`, `source` (`STDIO`), `duration_ms`, `outcome` (`ok`/`error`) and `request_id` — visible whenever logging is enabled (no `debug` gate).
 - **L09 (correlation):** a per-request `request_id` (monotonic counter) is generated and threaded on every access-log line.
 - **L10 (startup tool surface):** at startup — local wiring only, after the banner, making **no outbound request** (A02) — the server logs the complete registered tool surface, i.e. the exact set of tools returned by `tools/list`, by `name`/`title` (`log_tool_surface`, §8.1).
-- **L11 (`always_present`):** every logged tool carries `always_present: true` — all 19 tools are **static**; there are **no dynamic tools**.
+- **L11 (`always_present`):** every logged tool carries `always_present: true` — all **20 tools** (19 read-only + 1 mutating `docx_create`) are **static**; there are **no dynamic tools**.
 
 ## 11. Testing & Coverage Strategy (default ≥ 95%; `ocr-native` ≥ 85%)
 
-The coverage goal is achieved by testing each layer at the right level. The suite runs in **both configurations**: the default (pure-Rust, `NoopOcrProvider`) build targets **≥ 95%** line coverage, and the full `ocr-native` build (real `TesseractOcrProvider`) targets **≥ 85%** (the heavier OCR path has a smaller dedicated surface).
+**Authorship (C12): the codebase is fully AI-generated.** Accordingly the coverage floor is **95% (C01/C09)** for the default build — this is the non-negotiable floor, never lowered. The `ocr-native` build's **85%** gate is a **documented, scoped exception (C13)**: the heavy Tesseract/PDF-render OCR path has a smaller dedicated surface; the gate is scoped to the covered remainder and the default-build 95% floor is never lowered. If OCR-path coverage later reaches 95%, this note is superseded. (Measured: default build **~97%**; `ocr-native` build **~91%**.)
+
+The coverage goal is achieved by testing each layer at the right level. The suite runs in **both configurations**: the default (pure-Rust, `NoopOcrProvider`) build targets **≥ 95%** line coverage, and the full `ocr-native` build (real `TesseractOcrProvider`) targets **≥ 85%** (the heavier OCR path has a smaller dedicated surface; see the C13 note above).
 
 **TDD workflow (T01):** all fixes and features are developed test-first with an **isolated context per role** — **@qa** writes the tests, **@developer** writes the implementation. Tests for the domain and application layers use in-memory fake/stub ports (no real OCR / render / filesystem), per §11.1 below.
 
@@ -692,6 +770,8 @@ cargo llvm-cov --features ocr-native --fail-under-lines 85   # ocr-native gate
 
 ## 12. CI
 
+**Repository & CI decisions.** **Repository location (R05):** the repo lives at **`github.com/teran/mcp-documents`**, default branch **`master`**. **CI provider decision (R06):** **GitHub Actions** — the pipeline is defined in `.github/workflows/ci.yml`, triggered on push/PR to `master` and manual dispatch. All jobs run on `ubuntu-latest`.
+
 A minimal CI pipeline runs on every PR/merge to the default branch. The **full OCR binary is built with `--features ocr-native`** (`cargo build --release --features ocr-native`; the release workflow uses `make build`), which pre-provisions `rus.traineddata` and sets `TESSERACT_EMBED_LANGUAGES=eng,rus`; the coverage gate needs **no system Tesseract**. The build needs a C++ compiler + CMake + internet (to compile/download vendored Tesseract/Leptonica + tessdata) — CI does **not** install tesseract at runtime.
 
 The pipeline **binds to the Makefile build-system interface (R07)** — jobs call `make <target>` rather than raw cargo commands — and runs:
@@ -705,7 +785,7 @@ The pipeline **binds to the Makefile build-system interface (R07)** — jobs cal
 7. **gitleaks** — a dedicated secret-scan hard-gate job over the repository's **full git history** on every PR (C03/N28); `actions/checkout` uses `fetch-depth: 0` and gitleaks runs `detect --source . --redact --verbose` (no `--no-git`); findings are fixed, not suppressed (S05).
 8. **`ocr-native` build** — compiles vendored Tesseract/Leptonica (C++ + CMake), pre-provisions `rus.traineddata`, embeds eng+rus tessdata, and enforces the ≥ 85% coverage gate.
 
-The **line-coverage gate is ≥ 95% on the default (pure-Rust) build** and **≥ 85% on the CI `ocr-native` build**, both on a bare runner (no runtime OCR packages). Measured on the default build: **~97%** (comfortably ≥ 95%); the `ocr-native` build sits **~91%** (≥ 85%). (The vendored C++ build is slow on first compile — cache the compiled libraries between runs.)
+The **line-coverage gate is ≥ 95% on the default (pure-Rust) build** and **≥ 85% on the CI `ocr-native` build**, both on a bare runner (no runtime OCR packages). Measured on the default build: **~97%** (comfortably ≥ 95%); the `ocr-native` build sits **~91%** (≥ 85%). Per **Authorship (C12)**, the 95% floor is the default-build requirement; the `ocr-native` 85% gate is a **documented, scoped exception (C13)** — scoped to the smaller dedicated OCR-path surface, never lowering the default-build 95% floor (§11). (The vendored C++ build is slow on first compile — cache the compiled libraries between runs.)
 
 Artifacts: coverage report; fail the build if the default-build 95% / `ocr-native` 85% line gate, the mutation gate, or the secret-scan gate is not met.
 
@@ -718,9 +798,10 @@ anydoc = "0.2.5"                 # whole-document fallback / word-formats / lega
 pdf-render = "=2.0.2"            # pure-Rust PDF rasterizer (pinned exact)
 pdf-inspector = "1.27.1"         # per-page PDF text + classification (PDF path)
 csv = "1.4"                      # streaming CSV
-calamine = "0.39.0"              # xls/xlsx
+calamine = "0.41.0"              # xls/xlsx
 zip = { version = "9", default-features = false }   # PPTX OOXML
-quick-xml = "0.42"               # slide XML parsing
+quick-xml = "0.43"               # slide XML parsing
+docx-rs = "0.4.22"               # .docx generation (docx_create) — write-path-only, infrastructure/write/ only
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
@@ -748,7 +829,7 @@ tokio-test = "0.4"
 |-------|-------|-------|
 | **R1 (done)** | PDF classification + per-page text extraction + OCR routing (pure-Rust PDF→image renderer + `tesseract-rs` OCR with embedded eng+rus tessdata); single self-contained binary; 95%/85% coverage (default/ocr-native) | `pdf-inspector` + `rmcp` + `tesseract-rs` (embed-tessdata) + pure-Rust renderer |
 | **R2 (done)** | Per-format tool surface — `_info`/`_extract_markdown` for pdf/doc/docx/rtf/xls/xlsx/ppt/pptx/csv with dedicated adapters (`pdf-inspector`, `calamine`, `csv`, `zip`+`quick-xml`, `anydoc`); ranges per format; real bounded page-parallel OCR; `.xls`/`.xlsx` distinguished by magic bytes; mixed-PDF per-page interleaving resolved | Per-format use cases + adapters; `classify_document` retained as the single generic classifier |
-| **R3 (candidate)** | **Document creation tools** (`docx`/`xlsx`/`pptx`/`pdf`/`rtf` — §16), OCR quality, further backpressure/large-file streaming, optional HTTP transport, dedicated ODF/EPUB tools, scanned/mixed fixture coverage | Depends on feedback; doc-creation design in §16 |
+| **R3 (candidate)** | **Document creation tools** — `docx_create` **shipped**; `xlsx`/`pptx`/`rtf`/`pdf` `*_create` **planned** (§16) — plus OCR quality, further backpressure/large-file streaming, optional HTTP transport, dedicated ODF/EPUB tools, scanned/mixed fixture coverage | `docx_create` done; remaining doc-creation design in §16 |
 
 ## 15. Open Questions
 
@@ -766,13 +847,13 @@ tokio-test = "0.4"
 - **Remote OCR:** whether a network OCR provider is required or if the pure-Rust engine (and stub) is sufficient.
 - **Crate layout:** single-crate modules (default here) vs Cargo workspace — finalize when the codebase grows.
 
-## 16. Document Creation (planned — R3 candidate)
+## 16. Document Creation
 
-> **Status:** design plan. **Not shipped** in the read-only server (see §2). This section is the agreed, reconciled design (architect + developer + qa + ai-engineer) for adding document **generation** tools. Nothing here is implemented yet. The design is symmetric with the read path: **domain port → application use case → infrastructure adapter → interface `#[tool]`**.
+> **Status:** **Partially shipped.** **Phase 0 (scaffold) + Phase 1 (`docx_create`) are IMPLEMENTED and shipped** in the server (see §2). `docx_create` is a live, mutating tool that writes a generated `.docx` file within `ALLOW_WRITE_DIR`. **Phases 2–5 (`rtf_create`/`xlsx_create`/`pptx_create`/`pdf_create`) remain planned.** This section is the agreed, reconciled design (architect + developer + qa + ai-engineer) for document **generation** tools; the implemented `docx_create` portion is real, the rest is the forward design. The design is symmetric with the read path: **domain port → application use case → infrastructure adapter → interface `#[tool]`**.
 
 ### 16.1 Goal
 
-Extend the server to **create** documents (`docx`, `xlsx`, `pptx`, `pdf`, `rtf`) from a neutral content specification, in addition to the existing read-only extraction. The feature is **additive** — it does not change any of the 19 existing read-only tools — and reuses the same Clean Architecture and the single-self-contained-binary constraint.
+Extend the server to **create** documents (`docx`, `xlsx`, `pptx`, `pdf`, `rtf`) from a neutral content specification, in addition to the existing read-only extraction. The feature is **additive** — it does not change any of the 19 read-only tools — and reuses the same Clean Architecture and the single-self-contained-binary constraint. **`docx_create` (Phases 0–1) is implemented and shipped**; `xlsx_create`/`pptx_create`/`rtf_create`/`pdf_create` (Phases 2–5) remain planned. The 19 read-only tools plus the shipped `docx_create` make a **20-tool surface** (19 read-only + 1 mutating).
 
 ### 16.2 Non-goals (for the creation feature)
 
@@ -780,14 +861,14 @@ Extend the server to **create** documents (`docx`, `xlsx`, `pptx`, `pdf`, `rtf`)
 - No **binary** `.xls` / `.ppt` generation (writing binary OLE is a large lift — out of R3; only the OOXML `.xlsx` / `.pptx` and textual formats are targeted).
 - No conversion *to* PDF as a separate pipeline beyond the `pdf_create` tool.
 
-### 16.3 Tool surface (proposed — per-format `*_create`)
+### 16.3 Tool surface (per-format `*_create` — `docx_create` shipped, rest proposed)
 
 Per-format tools mirror the read convention (`<format>_info` / `<format>_extract_markdown`), with `create` as the third verb. A single generic `create_document(kind, …)` is **rejected** (M04/M05/M07): creation has no discovery need, and per-format tools get a distinct `JsonSchema` so sending slide JSON to `docx_create` is a **protocol error** at the schema layer.
 
 | Tool | Content input | Output |
 |------|---------------|--------|
 | `rtf_create` | `content` (Markdown) | `{ path, kind, bytes_written, overwritten }` |
-| `docx_create` | `content` (Markdown) | `{ path, kind, bytes_written, overwritten }` |
+| `docx_create` ✅ shipped | `content` (Markdown) | `{ path, kind, bytes_written, overwritten }` |
 | `xlsx_create` | `table: { header, rows }` | `{ path, kind, bytes_written, overwritten }` |
 | `pptx_create` | `slides[]` (title + bullets) | `{ path, kind, bytes_written, overwritten }` |
 | `pdf_create` | `content` (Markdown) | `{ path, kind, bytes_written, overwritten }` |
@@ -854,18 +935,20 @@ A single neutral content model (Markdown prose / structured table / slides) is r
 
 `ALLOW_WRITE_DIR` is a **separate** env var from `ALLOW_ROOT_DIR` to allow least-privilege separation: a read-only deployment simply does not set it, disabling the write tools at the validation layer. Reuse `expand_tilde` + the comma/semicolon multi-root parsing in `config.rs`.
 
+> **Least-privilege caveat (fallback):** because `ALLOW_WRITE_DIR` **defaults to `ALLOW_ROOT_DIR` when unset**, the read root becomes a write root unless the operator sets a **distinct** `ALLOW_WRITE_DIR`. Least-privilege separation between read and write roots is therefore **opt-in, not enforced** — for any deployment enabling the create tools (`docx_create`), set a **separate** `ALLOW_WRITE_DIR` (e.g. a dedicated output dir) rather than relying on the fallback, so writes cannot target the documents you also read. When neither var is set, writes stay **fail-closed** (disabled).
+
 ### 16.7 Security (write-side Δ vs the read-only trust model)
 
 Adding writes changes the S14 model from **read-only arbitrary-file-read** to **read-write**. Before implementation, **re-run the S14 domain audit (§10.3)** for the write surface. The write path inherits the read path's discipline, mirrored for writes:
 
-- **Path validation** (D1 analog): `canonicalize_within_write_dir` + `O_NOFOLLOW` + open/fstat on the **same fd** + reject symlinks/non-regular files → closes the check/write TOCTOU.
+- **Path validation** (D1 analog): `canonicalize_within_write_dir` + a `symlink_metadata` pre-check that rejects existing/symlink/non-regular destinations + `create_new` (O_EXCL) temp + `rename`/`hard_link` persist (the final component is never followed), closing the check/write TOCTOU for the final component. (The read side additionally uses `O_NOFOLLOW` + fstat-on-the-same-fd; the write destination relies on the create_new/rename/hard_link construction rather than an fd-based O_NOFOLLOW open.)
 - **No silent overwrite** (S12 HITL mechanism): `write_bytes_atomic` uses `O_EXCL` (`create_new`) when `!overwrite`, so an existing file is never touched without explicit opt-in.
 - **Atomic persist**: write to a temp file in the same dir, `fsync`, `rename` — a crash never leaves a truncated target.
 - **Resource caps**: `MAX_OUTPUT_BYTES` in the use case; `MAX_INPUT_BYTES` still guards inbound content; each → `ResourceLimit` (D2/D9 analog).
 - **Panic isolation** (D8): every writer body wrapped in `catch_unwind` → `ExtractionError::Write`, never a process abort.
 - **No shell-out / no network**: writers are in-process; the embedded PDF font is data, not a runtime dep.
 - **File permissions (S22):** created files are written with a restrictive mode (`0600`), mirroring the log-file handling (L01) — generated document content is classified **Restricted** (§10.3(c)) and is now persisted.
-- **Audit log (S27):** every create/overwrite is audit-logged with `path`, `bytes_written`, `overwritten` and `request_id`, **never the content** (S02/L05) — an explicit S27 destructive-op record beyond the generic L08 access log.
+- **Audit log (S27/L08):** every create/overwrite is access-logged via the standard L08 record with `path`, `content_len` (a **length**, never the content or its base64 — S02/L05), `overwrite`, `outcome` and `request_id`. The base64 `bytes_written` is returned **only in the tool output** (the intended client sink), never logged. The generic L08 access log is the S27 destructive-op record for the write surface; no separate audit channel exists.
 - **Temp-file safety:** the atomic-write temp file uses an **unpredictable random suffix** and `create_new`/`O_EXCL` (no predictable-name symlink attack in the untrusted tree); a not-yet-existing destination is validated by canonicalizing its **parent** and opening the final component with `O_NOFOLLOW`.
 - **Generated content is inert data (D10):** content rendered by a create tool (which may be prompt-influenced) is **data-only** — never re-executed as a path/command and never influencing routing; once written it remains inert on disk.
 - **Write-side zip-slip ruled out:** the hand-built `pptx_create` writer emits **only constant server-authored member names** (fixed `[Content_Types].xml`, `_rels/.rels`, `ppt/presentation.xml`, `ppt/slides/slideN.xml`) — no member name is derived from input, so zip-slip is impossible by construction.
@@ -879,8 +962,8 @@ The five create tools are **mutating**, so their Annotations differ from the 19 
 - `destructiveHint: true` — `overwrite` is a capability; annotations are static per tool, so they reflect the worst case → the **S12** HITL trigger (a conforming client confirms before a mutating `tools/call`, never auto-retries a failed write).
 - `idempotentHint: true` — generation is deterministic and re-creating with `overwrite=true` yields identical bytes (X02); note in the `description` that create-only semantics without overwrite are *not* idempotent.
 - **S03 read→write grouping:** clients should partition `readOnlyHint=true` from `readOnlyHint=false` tools and require confirmation before a mutating call. The server also enforces writes at the application layer (allowlist + refusal) — annotations are advisory.
-- `S12` and `X02`, previously "N/A — all tools read-only" (§10.3(e)), become **live** for the create tools.
-- **Impact on existing tests:** the test asserting every tool is `readOnlyHint: true` (`all_tools_carry_read_only_annotations`, `server.rs`) must be **updated to partition read vs write tools**, plus a new companion write-annotation test.
+- `S12` and `X02`, previously "N/A — all tools read-only" (§10.3(e)), are now **live** for the shipped `docx_create` (see §10.3(e)) and will apply to the remaining planned create tools as they land.
+- **Impact on existing tests:** the test asserting every tool is `readOnlyHint: true` (`all_tools_carry_read_only_annotations`, `server.rs`) is updated to **partition read vs write tools**, plus a companion write-annotation test for `docx_create`.
 
 ### 16.9 Testing
 
@@ -891,14 +974,14 @@ The five create tools are **mutating**, so their Annotations differ from the 19 
 
 ### 16.10 Phased plan (pilot-first)
 
-1. **Phase 0 — Scaffold:** `DocumentSpec`/`DocumentContent`/`WriteOptions` + `DocumentWriter` port + `ExtractionError::Write` + `CreateDocumentUseCase` + `file_writer.rs` + one `#[tool]` scaffold returning `Unsupported` for all kinds. Locks the architecture, the base64-return + write contract, annotations, and test scaffolding (fake `FakeWriter`).
-2. **Phase 1 — `docx_create`** (`docx-rs`): validates the full port→adapter→tool path with a mature pure-Rust crate + round-trip test.
-3. **Phase 2 — `xlsx_create`** (`rust_xlsxwriter`): simplest robust crate.
-4. **Phase 3 — `pptx_create`** (hand-built OOXML, mirrors `presentation.rs`).
-5. **Phase 4 — `rtf_create`** (trivial).
-6. **Phase 5 — `pdf_create`** (`pdf-writer` + embedded DejaVu TTF): most complex — do last.
+1. **Phase 0 — Scaffold:** `DocumentSpec`/`DocumentContent`/`WriteOptions` + `DocumentWriter` port + `ExtractionError::Write` + `CreateDocumentUseCase` + `file_writer.rs` + one `#[tool]` scaffold returning `Unsupported` for all kinds. Locks the architecture, the base64-return + write contract, annotations, and test scaffolding (fake `FakeWriter`). ✅ **DONE — shipped.**
+2. **Phase 1 — `docx_create`** (`docx-rs`): validates the full port→adapter→tool path with a mature pure-Rust crate + round-trip test. ✅ **DONE — shipped.**
+3. **Phase 2 — `xlsx_create`** (`rust_xlsxwriter`): simplest robust crate. ⏳ **Planned.**
+4. **Phase 3 — `pptx_create`** (hand-built OOXML, mirrors `presentation.rs`). ⏳ **Planned.**
+5. **Phase 4 — `rtf_create`** (trivial). ⏳ **Planned.**
+6. **Phase 5 — `pdf_create`** (`pdf-writer` + embedded DejaVu TTF): most complex — do last. ⏳ **Planned.**
 
-Each phase: adapter + `#[cfg(test)]` unit tests + a round-trip integration test; verify `cargo fmt`, `cargo clippy -D warnings`, `cargo deny check`, `cargo audit`, `cargo llvm-cov --fail-under-lines 95` after each phase. Re-run the S14 domain audit (§10.3) for the write surface before Phase 1.
+Each phase: adapter + `#[cfg(test)]` unit tests + a round-trip integration test; verify `cargo fmt`, `cargo clippy -D warnings`, `cargo deny check`, `cargo audit`, `cargo llvm-cov --fail-under-lines 95` after each phase. The S14 domain audit (§10.3) now covers the shipped write surface; re-run it for each new write format as it lands.
 
 ### 16.11 Open questions
 

@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::domain::error::ExtractionError;
 use crate::domain::ports::OcrProvider;
 use crate::domain::result::PageBitmap;
+use crate::infrastructure::noop_ocr::{degrade_ocr, write_file_atomic};
 
 /// Pinned SHA-256 of the `rus.traineddata` (`tessdata_best`) embedded into the
 /// binary.
@@ -98,26 +99,17 @@ fn cache_dir() -> PathBuf {
 /// byte length, it is skipped (just a `metadata()` stat) — no re-extraction.
 ///
 /// Concurrency: the write path is only hit when a file is missing or has the
-/// wrong size. Writes are **idempotent** (identical embedded bytes) and go
-/// straight to the final path; a torn write is self-healing because a
-/// wrong-size file is detected and rewritten on the next startup. For
-/// simplicity we do not take a lock — concurrent providers writing the same
-/// bytes is safe.
+/// wrong size. Writes go through [`write_file_atomic`] (temp + rename), so a
+/// concurrent provider never observes a partially-written file; a torn write is
+/// self-healing because a wrong-size file is detected and rewritten on the next
+/// startup. For simplicity we do not take a lock — concurrent providers writing
+/// the same bytes is safe.
 fn ensure_embedded_tessdata(cache_dir: &Path) -> Result<(), ExtractionError> {
     for lang in tesseract_rs::embedded_languages() {
         let Some(bytes) = tesseract_rs::get_embedded_tessdata(lang) else {
             continue;
         };
-        let path = cache_dir.join(format!("{lang}.traineddata"));
-
-        // Fast path: file present with the exact embedded size -> keep it.
-        let cached_len = std::fs::metadata(&path).map(|m| m.len()).ok();
-        if cached_len == Some(bytes.len() as u64) {
-            continue;
-        }
-
-        std::fs::write(&path, bytes)
-            .map_err(|e| ExtractionError::Io(format!("write {lang}.traineddata: {e}")))?;
+        write_file_atomic(cache_dir, &format!("{lang}.traineddata"), &bytes)?;
     }
     Ok(())
 }
@@ -196,8 +188,11 @@ impl OcrProvider for TesseractOcrProvider {
 }
 
 /// Build an `Arc<dyn OcrProvider>` for wiring/composition when OCR is enabled.
-pub fn make_ocr() -> Result<Arc<dyn OcrProvider>, ExtractionError> {
-    Ok(Arc::new(TesseractOcrProvider::new()?))
+///
+/// Infallible: on engine-init failure it degrades (via [`degrade_ocr`]) to an
+/// OCR-unavailable provider instead of aborting startup.
+pub fn make_ocr() -> Arc<dyn OcrProvider> {
+    degrade_ocr(|| TesseractOcrProvider::new().map(|p| Arc::new(p) as Arc<dyn OcrProvider>))
 }
 
 #[cfg(test)]
@@ -305,12 +300,35 @@ mod tests {
     }
 
     #[test]
-    fn make_ocr_returns_working_provider() {
-        let Some(provider) = make_ocr().ok() else {
-            return;
-        };
+    fn make_ocr_returns_working_or_degraded_provider() {
+        // make_ocr is now infallible: it returns either a live Tesseract
+        // provider or a degraded OCR-unavailable provider — never aborts.
+        let provider = make_ocr();
         let bmp = PageBitmap::new(16, 16, 1, vec![255u8; 16 * 16]).unwrap();
-        assert!(provider.ocr_page(&bmp).is_ok());
+        match provider.ocr_page(&bmp) {
+            Ok(_) => {}
+            Err(ExtractionError::OcrUnavailable(_)) => {}
+            Err(e) => panic!("unexpected error: {e}"),
+        }
+    }
+
+    #[test]
+    fn degrade_ocr_degrades_to_unavailable_on_failure() {
+        // Hermetic: no real engine needed. The failure path must degrade to an
+        // OCR-unavailable provider, never abort.
+        let provider = crate::infrastructure::degrade_ocr(|| {
+            Err(ExtractionError::OcrUnavailable("no engine".into()))
+        });
+        let bmp = PageBitmap::new(1, 1, 1, vec![0]).unwrap();
+        match provider.ocr_page(&bmp).unwrap_err() {
+            ExtractionError::OcrUnavailable(msg) => {
+                assert!(
+                    msg.contains("OCR engine failed to initialize"),
+                    "got: {msg}"
+                )
+            }
+            other => panic!("expected OcrUnavailable, got {other:?}"),
+        }
     }
 
     // --- tessdata cache behavior ---
