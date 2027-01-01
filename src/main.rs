@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Build the application use cases with the concrete adapters.
     let extractor: Arc<dyn DocumentExtractor> = Arc::new(AnyDocExtractor::new());
     let renderer: Arc<dyn PdfPageRenderer> = Arc::new(PdfRenderer::new());
-    let ocr: Arc<dyn OcrProvider> = build_ocr()?;
+    let ocr: Arc<dyn OcrProvider> = build_ocr();
     let pdf_text: Arc<dyn PdfTextSource> = Arc::new(PdfTextSourceAdapter::new());
 
     let classify = ClassifyDocumentUseCase::new(extractor.clone());
@@ -108,27 +108,18 @@ fn validate_cli_path(cmd: &CliCommand) -> Result<(), Box<dyn std::error::Error +
 
 /// Select the OCR provider based on the enabled feature.
 ///
-/// - `ocr-native` enabled → the real Tesseract-backed provider.
-/// - otherwise → a stub that reports OCR unavailable.
-#[cfg(not(feature = "ocr-native"))]
-fn build_ocr() -> Result<Arc<dyn OcrProvider>, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(mcp_documents::infrastructure::make_ocr())
-}
-
-/// Select the OCR provider when `ocr-native` is enabled. Fails fast at startup
-/// if the engine cannot be initialized.
-#[cfg(feature = "ocr-native")]
-fn build_ocr() -> Result<Arc<dyn OcrProvider>, Box<dyn std::error::Error + Send + Sync>> {
-    mcp_documents::infrastructure::make_ocr().map_err(|e| {
-        Box::<dyn std::error::Error + Send + Sync>::from(format!(
-            "failed to initialize OCR engine: {e}"
-        ))
-    })
+/// Infallible in both builds: with `ocr-native` enabled this is the real
+/// Tesseract-backed provider (degrading to OCR-unavailable if the engine fails
+/// to init); otherwise a stub that reports OCR unavailable. Startup can no
+/// longer abort on OCR initialization.
+fn build_ocr() -> Arc<dyn OcrProvider> {
+    mcp_documents::infrastructure::make_ocr()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "ocr-native"))]
     use mcp_documents::domain::result::PageBitmap;
     use std::path::PathBuf;
 
@@ -137,7 +128,7 @@ mod tests {
     #[cfg(not(feature = "ocr-native"))]
     #[test]
     fn build_ocr_default_build_is_noop_provider() {
-        let ocr = build_ocr().unwrap();
+        let ocr = build_ocr();
         let bmp = PageBitmap::new(1, 1, 1, vec![0]).unwrap();
         let err = ocr.ocr_page(&bmp).unwrap_err();
         assert!(matches!(
