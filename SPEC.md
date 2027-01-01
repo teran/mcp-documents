@@ -173,7 +173,8 @@ mcp-documents/
 │   │   ├── ranges.rs           # resolve_range (inclusive-from/exclusive-to, 0-based)
 │   │   ├── result.rs           # ExtractionResult, ExtractedPage, PageSource, PageBitmap, Source, merge_pages
 │   │   ├── error.rs            # ExtractionError (domain error)
-│   │   └── ports.rs            # DocumentExtractor, PdfTextSource, TextDocumentReader, SpreadsheetReader, PresentationReader, CsvReader, OcrProvider, PdfPageRenderer
+│   │   ├── ports.rs            # DocumentExtractor, PdfTextSource, TextDocumentReader, SpreadsheetReader, PresentationReader, CsvReader, OcrProvider, PdfPageRenderer
+│   │   └── write.rs            # DocumentSpec, DocumentContent, WriteOptions, DocumentWriter (write port)
 │   │
 │   ├── application/            # APPLICATION LAYER — use cases (may use tokio::task)
 │   │   ├── mod.rs
@@ -182,7 +183,8 @@ mcp-documents/
 │   │   ├── text_doc.rs           # TextDocUseCase (doc/docx/rtf word ranges)
 │   │   ├── spreadsheet.rs        # SpreadsheetUseCase (xls/xlsx sheets)
 │   │   ├── presentation.rs       # PresentationUseCase (ppt/pptx slides)
-│   │   └── csv.rs                # CsvUseCase (streaming)
+│   │   ├── csv.rs                # CsvUseCase (streaming)
+│   │   └── create_document.rs    # CreateDocumentUseCase (write path — docx_create)
 │   │
 │   ├── infrastructure/         # INFRASTRUCTURE — adapters
 │   │   ├── mod.rs
@@ -197,7 +199,11 @@ mcp-documents/
 │   │   ├── file_reader.rs         # file read + input/ALLOW_ROOT_DIR validation
 │   │   ├── error_map.rs           # library errors → ExtractionError
 │   │   ├── noop_ocr.rs            # NoopOcrProvider (OCR off)
-│   │   └── tesseract_ocr.rs       # TesseractOcrProvider (ocr-native only)
+│   │   ├── tesseract_ocr.rs       # TesseractOcrProvider (ocr-native only)
+│   │   ├── file_writer.rs         # write-side validation/persistence (canonicalize_within_write_dir, write_bytes_atomic)
+│   │   └── write/                 # DocumentWriter adapters (write path — docx_create)
+│   │       ├── mod.rs             # make_writer(kind) + catch_unwind_write wrapper
+│   │       └── docx.rs            # DocxWriter (docx-rs — docx_create)
 │   │
 │   └── interface/              # INTERFACE/ADAPTER — MCP server + CLI
 │       ├── mod.rs
@@ -626,7 +632,7 @@ All settings have safe defaults, are unprefixed (no `MCP_`), and are read at cal
 | D9 | `MAX_RETURN_CHARS` blowup (enormous "word"/row) | Output memory blowup | Cap returned output at `MAX_RETURN_CHARS` (50M) for all extractors → `ResourceLimit` | ✅ default 50M (config.rs); applied per §10.1 |
 | D10 | Prompt injection steering file reads (hardens S07) | Expanded disclosure within root | Treat all document content as untrusted data; must not influence path resolution/routing/bypass `ALLOW_ROOT_DIR`; content is data-only, never re-executed as path/command | ✅ content is data-only; no egress/shell-out; routing uses operator `path`/`bytes` |
 | D11 | Confidence/classification confusion (trusting extension) | Wrong parser on hostile bytes | Prefer content-based/magic-byte detection (`.ppt` vs `.pptx` via `PK\x03\x04`); extension only fallback (CSV) | ✅ `is_pptx` magic-byte (presentation.rs); §10.1 |
-| D12 | Supply chain / build-time poisoning (hardens S13) | Compromised binary | Pin `rus.traineddata` SHA-256; pin base images by digest; vendor/compile Tesseract+Leptonica at build time; no runtime download/shell-out | ✅ pinned SHA-256 + digest-pinned images; vendored |
+| D12 | Supply chain / build-time poisoning (hardens S13) | Compromised binary | Pin `rus.traineddata` SHA-256; vendor/compile Tesseract+Leptonica at build time; no runtime download/shell-out (base-image digest pinning is **N/A** — no container image; the server is a Local stdio-only process) | ✅ pinned SHA-256 + vendored build; no runtime download/shell-out |
 
 #### (e) Filled auditor checklist (S14)
 
@@ -723,7 +729,9 @@ This is a **Local (stdio-only)** server, so logging follows the **stdio** transp
 
 ## 11. Testing & Coverage Strategy (default ≥ 95%; `ocr-native` ≥ 85%)
 
-The coverage goal is achieved by testing each layer at the right level. The suite runs in **both configurations**: the default (pure-Rust, `NoopOcrProvider`) build targets **≥ 95%** line coverage, and the full `ocr-native` build (real `TesseractOcrProvider`) targets **≥ 85%** (the heavier OCR path has a smaller dedicated surface).
+**Authorship (C12): the codebase is fully AI-generated.** Accordingly the coverage floor is **95% (C01/C09)** for the default build — this is the non-negotiable floor, never lowered. The `ocr-native` build's **85%** gate is a **documented, scoped exception (C13)**: the heavy Tesseract/PDF-render OCR path has a smaller dedicated surface; the gate is scoped to the covered remainder and the default-build 95% floor is never lowered. If OCR-path coverage later reaches 95%, this note is superseded. (Measured: default build **~97%**; `ocr-native` build **~91%**.)
+
+The coverage goal is achieved by testing each layer at the right level. The suite runs in **both configurations**: the default (pure-Rust, `NoopOcrProvider`) build targets **≥ 95%** line coverage, and the full `ocr-native` build (real `TesseractOcrProvider`) targets **≥ 85%** (the heavier OCR path has a smaller dedicated surface; see the C13 note above).
 
 **TDD workflow (T01):** all fixes and features are developed test-first with an **isolated context per role** — **@qa** writes the tests, **@developer** writes the implementation. Tests for the domain and application layers use in-memory fake/stub ports (no real OCR / render / filesystem), per §11.1 below.
 
@@ -762,6 +770,8 @@ cargo llvm-cov --features ocr-native --fail-under-lines 85   # ocr-native gate
 
 ## 12. CI
 
+**Repository & CI decisions.** **Repository location (R05):** the repo lives at **`github.com/teran/mcp-documents`**, default branch **`master`**. **CI provider decision (R06):** **GitHub Actions** — the pipeline is defined in `.github/workflows/ci.yml`, triggered on push/PR to `master` and manual dispatch. All jobs run on `ubuntu-latest`.
+
 A minimal CI pipeline runs on every PR/merge to the default branch. The **full OCR binary is built with `--features ocr-native`** (`cargo build --release --features ocr-native`; the release workflow uses `make build`), which pre-provisions `rus.traineddata` and sets `TESSERACT_EMBED_LANGUAGES=eng,rus`; the coverage gate needs **no system Tesseract**. The build needs a C++ compiler + CMake + internet (to compile/download vendored Tesseract/Leptonica + tessdata) — CI does **not** install tesseract at runtime.
 
 The pipeline **binds to the Makefile build-system interface (R07)** — jobs call `make <target>` rather than raw cargo commands — and runs:
@@ -775,7 +785,7 @@ The pipeline **binds to the Makefile build-system interface (R07)** — jobs cal
 7. **gitleaks** — a dedicated secret-scan hard-gate job over the repository's **full git history** on every PR (C03/N28); `actions/checkout` uses `fetch-depth: 0` and gitleaks runs `detect --source . --redact --verbose` (no `--no-git`); findings are fixed, not suppressed (S05).
 8. **`ocr-native` build** — compiles vendored Tesseract/Leptonica (C++ + CMake), pre-provisions `rus.traineddata`, embeds eng+rus tessdata, and enforces the ≥ 85% coverage gate.
 
-The **line-coverage gate is ≥ 95% on the default (pure-Rust) build** and **≥ 85% on the CI `ocr-native` build**, both on a bare runner (no runtime OCR packages). Measured on the default build: **~97%** (comfortably ≥ 95%); the `ocr-native` build sits **~91%** (≥ 85%). (The vendored C++ build is slow on first compile — cache the compiled libraries between runs.)
+The **line-coverage gate is ≥ 95% on the default (pure-Rust) build** and **≥ 85% on the CI `ocr-native` build**, both on a bare runner (no runtime OCR packages). Measured on the default build: **~97%** (comfortably ≥ 95%); the `ocr-native` build sits **~91%** (≥ 85%). Per **Authorship (C12)**, the 95% floor is the default-build requirement; the `ocr-native` 85% gate is a **documented, scoped exception (C13)** — scoped to the smaller dedicated OCR-path surface, never lowering the default-build 95% floor (§11). (The vendored C++ build is slow on first compile — cache the compiled libraries between runs.)
 
 Artifacts: coverage report; fail the build if the default-build 95% / `ocr-native` 85% line gate, the mutation gate, or the secret-scan gate is not met.
 
@@ -924,6 +934,8 @@ A single neutral content model (Markdown prose / structured table / slides) is r
 | `MAX_OUTPUT_BYTES` | `250 * 1024 * 1024` (250 MiB) | Cap on generated file size → `ResourceLimit`. |
 
 `ALLOW_WRITE_DIR` is a **separate** env var from `ALLOW_ROOT_DIR` to allow least-privilege separation: a read-only deployment simply does not set it, disabling the write tools at the validation layer. Reuse `expand_tilde` + the comma/semicolon multi-root parsing in `config.rs`.
+
+> **Least-privilege caveat (fallback):** because `ALLOW_WRITE_DIR` **defaults to `ALLOW_ROOT_DIR` when unset**, the read root becomes a write root unless the operator sets a **distinct** `ALLOW_WRITE_DIR`. Least-privilege separation between read and write roots is therefore **opt-in, not enforced** — for any deployment enabling the create tools (`docx_create`), set a **separate** `ALLOW_WRITE_DIR` (e.g. a dedicated output dir) rather than relying on the fallback, so writes cannot target the documents you also read. When neither var is set, writes stay **fail-closed** (disabled).
 
 ### 16.7 Security (write-side Δ vs the read-only trust model)
 
