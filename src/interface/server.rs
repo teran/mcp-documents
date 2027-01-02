@@ -80,7 +80,7 @@ impl DocumentsServer {
     /// also returns the PDF type (TextBased/Scanned/ImageBased/Mixed) and the
     /// pages needing OCR.
     #[tool(
-        description = "Classify any supported document, returning its kind and (for PDFs) the PDF type and pages needing OCR. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; the tool never modifies its environment.",
+        description = "Classify any supported document, returning its kind and (for PDFs) the PDF type and pages needing OCR. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; the tool never modifies its environment. See `docs://tools`.",
         annotations(
             title = "Classify document",
             read_only_hint = true,
@@ -125,7 +125,7 @@ impl DocumentsServer {
     /// PDF metadata: page count, PDF type (TextBased/Scanned/ImageBased/Mixed)
     /// and which pages need OCR.
     #[tool(
-        description = "PDF metadata: page count, PDF type, and pages needing OCR. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects.",
+        description = "PDF metadata: page count, PDF type, and pages needing OCR. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects. See `docs://tools`.",
         annotations(
             title = "PDF metadata",
             read_only_hint = true,
@@ -166,7 +166,7 @@ impl DocumentsServer {
     /// Extract a PDF as Markdown. Scanned pages are OCR'd; the optional
     /// `page_from`/`page_to` (0-based, end-exclusive) selects a page range.
     #[tool(
-        description = "Extract a PDF to Markdown (OCR for scanned pages); optional 0-based page_from/page_to range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects.",
+        description = "Extract a PDF to Markdown (OCR for scanned pages); optional 0-based page_from/page_to range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects. See `docs://tools`.",
         annotations(
             title = "Extract PDF as Markdown",
             read_only_hint = true,
@@ -200,7 +200,7 @@ impl DocumentsServer {
 
     /// Word count and character count for a legacy binary `.doc`.
     #[tool(
-        description = "Word and character counts for a .doc document. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects.",
+        description = "Word and character counts for a .doc document. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects. See `docs://tools`.",
         annotations(
             title = ".doc word counts",
             read_only_hint = true,
@@ -223,7 +223,7 @@ impl DocumentsServer {
     /// Extract a `.doc` as Markdown; optional `word_from`/`word_to` (0-based,
     /// end-exclusive) selects a word range.
     #[tool(
-        description = "Extract a .doc to Markdown; optional 0-based word_from/word_to word range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects.",
+        description = "Extract a .doc to Markdown; optional 0-based word_from/word_to word range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects. See `docs://tools`.",
         annotations(
             title = "Extract .doc as Markdown",
             read_only_hint = true,
@@ -245,7 +245,7 @@ impl DocumentsServer {
 
     /// Word count and character count for a `.docx`.
     #[tool(
-        description = "Word and character counts for a .docx document. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects.",
+        description = "Word and character counts for a .docx document. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects. See `docs://tools`.",
         annotations(
             title = ".docx word counts",
             read_only_hint = true,
@@ -268,7 +268,7 @@ impl DocumentsServer {
     /// Extract a `.docx` as Markdown; optional `word_from`/`word_to` (0-based,
     /// end-exclusive) selects a word range.
     #[tool(
-        description = "Extract a .docx to Markdown; optional 0-based word_from/word_to word range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects.",
+        description = "Extract a .docx to Markdown; optional 0-based word_from/word_to word range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects. See `docs://tools`.",
         annotations(
             title = "Extract .docx as Markdown",
             read_only_hint = true,
@@ -290,7 +290,7 @@ impl DocumentsServer {
 
     /// Word count and character count for an RTF document.
     #[tool(
-        description = "Word and character counts for an RTF document. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects.",
+        description = "Word and character counts for an RTF document. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects. See `docs://tools`.",
         annotations(
             title = "RTF word counts",
             read_only_hint = true,
@@ -313,7 +313,7 @@ impl DocumentsServer {
     /// Extract an RTF document as Markdown; optional `word_from`/`word_to`
     /// (0-based, end-exclusive) selects a word range.
     #[tool(
-        description = "Extract an RTF document to Markdown; optional 0-based word_from/word_to word range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects.",
+        description = "Extract an RTF document to Markdown; optional 0-based word_from/word_to word range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects. See `docs://tools`.",
         annotations(
             title = "Extract RTF as Markdown",
             read_only_hint = true,
@@ -339,7 +339,7 @@ impl DocumentsServer {
 
     /// List the sheets (with row/col counts) of a legacy binary `.xls`.
     #[tool(
-        description = "List the sheets of a .xls workbook. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects.",
+        description = "List the sheets of a .xls workbook. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects. See `docs://tools`.",
         annotations(
             title = ".xls sheet list",
             read_only_hint = true,
@@ -362,7 +362,7 @@ impl DocumentsServer {
     /// Extract a `.xls` sheet as a Markdown table; optional `sheet` name and
     /// `row_from`/`row_to` (0-based, end-exclusive) row range.
     #[tool(
-        description = "Extract a .xls sheet as a Markdown table; optional sheet name and 0-based row_from/row_to range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects.",
+        description = "Extract a .xls sheet as a Markdown table; optional sheet name and 0-based row_from/row_to range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects. See `docs://tools`.",
         annotations(
             title = "Extract .xls sheet as Markdown",
             read_only_hint = true,
@@ -384,7 +384,7 @@ impl DocumentsServer {
 
     /// List the sheets (with row/col counts) of a `.xlsx` workbook.
     #[tool(
-        description = "List the sheets of a .xlsx workbook. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects.",
+        description = "List the sheets of a .xlsx workbook. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects. See `docs://tools`.",
         annotations(
             title = ".xlsx sheet list",
             read_only_hint = true,
@@ -407,7 +407,7 @@ impl DocumentsServer {
     /// Extract a `.xlsx` sheet as a Markdown table; optional `sheet` name and
     /// `row_from`/`row_to` (0-based, end-exclusive) row range.
     #[tool(
-        description = "Extract a .xlsx sheet as a Markdown table; optional sheet name and 0-based row_from/row_to range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects.",
+        description = "Extract a .xlsx sheet as a Markdown table; optional sheet name and 0-based row_from/row_to range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects. See `docs://tools`.",
         annotations(
             title = "Extract .xlsx sheet as Markdown",
             read_only_hint = true,
@@ -433,7 +433,7 @@ impl DocumentsServer {
 
     /// Slide count for a legacy binary `.ppt` (whole-document unit; no range).
     #[tool(
-        description = "Slide count for a .ppt presentation (legacy; whole-document unit). Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects.",
+        description = "Slide count for a .ppt presentation (legacy; whole-document unit). Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects. See `docs://tools`.",
         annotations(
             title = ".ppt slide count",
             read_only_hint = true,
@@ -456,7 +456,7 @@ impl DocumentsServer {
     /// Extract a `.ppt` as Markdown (whole document; `slide_from`/`slide_to`
     /// are not supported for legacy binary `.ppt`).
     #[tool(
-        description = "Extract a .ppt to Markdown (whole document; no slide range for legacy binary .ppt). Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects.",
+        description = "Extract a .ppt to Markdown (whole document; no slide range for legacy binary .ppt). Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects. See `docs://tools`.",
         annotations(
             title = "Extract .ppt as Markdown",
             read_only_hint = true,
@@ -478,7 +478,7 @@ impl DocumentsServer {
 
     /// Slide count for a `.pptx` presentation.
     #[tool(
-        description = "Slide count for a .pptx presentation. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects.",
+        description = "Slide count for a .pptx presentation. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects. See `docs://tools`.",
         annotations(
             title = ".pptx slide count",
             read_only_hint = true,
@@ -501,7 +501,7 @@ impl DocumentsServer {
     /// Extract a `.pptx` as Markdown; optional `slide_from`/`slide_to`
     /// (0-based, end-exclusive) selects a slide range.
     #[tool(
-        description = "Extract a .pptx to Markdown; optional 0-based slide_from/slide_to slide range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects.",
+        description = "Extract a .pptx to Markdown; optional 0-based slide_from/slide_to slide range. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects. See `docs://tools`.",
         annotations(
             title = "Extract .pptx as Markdown",
             read_only_hint = true,
@@ -528,7 +528,7 @@ impl DocumentsServer {
     /// CSV metadata in a single streaming pass: total rows, column count and
     /// header.
     #[tool(
-        description = "CSV metadata: total rows, column count, header (streaming). Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects.",
+        description = "CSV metadata: total rows, column count, header (streaming). Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; no side effects. See `docs://tools`.",
         annotations(
             title = "CSV metadata",
             read_only_hint = true,
@@ -564,7 +564,7 @@ impl DocumentsServer {
     /// `row_from`/`row_to` (0-based over data rows, end-exclusive) selects a
     /// row range. The header row is always shown.
     #[tool(
-        description = "Extract a CSV as a Markdown table (streaming); optional 0-based row_from/row_to over data rows. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects.",
+        description = "Extract a CSV as a Markdown table (streaming); optional 0-based row_from/row_to over data rows. Read-only: pass a file `path` within ALLOW_ROOT_DIR or base64 `bytes`; output is Markdown only; no side effects. See `docs://tools`.",
         annotations(
             title = "Extract CSV as Markdown",
             read_only_hint = true,
@@ -599,7 +599,7 @@ impl DocumentsServer {
     /// Create a `.docx` document from Markdown content and write it to `path`
     /// within `ALLOW_WRITE_DIR`.
     #[tool(
-        description = "Create a .docx document from Markdown `content` and write it to `path` within ALLOW_WRITE_DIR, returning JSON { path, kind, bytes_written (base64), overwritten }. MUTATING: writes a file — set `overwrite` to replace an existing file (default false). Content is treated as data-only and is never re-executed. Generation is deterministic, so re-creating with overwrite=true yields identical bytes (idempotent); create-only semantics without overwrite are not idempotent.",
+        description = "Create a .docx document from Markdown `content` and write it to `path` within ALLOW_WRITE_DIR, returning JSON { path, kind, bytes_written (base64), overwritten }. MUTATING: writes a file — set `overwrite` to replace an existing file (default false). Content is treated as data-only and is never re-executed. Generation is deterministic, so re-creating with overwrite=true yields identical bytes (idempotent); create-only semantics without overwrite are not idempotent. See `docs://tools` and `docs://security`.",
         annotations(
             title = "Create .docx document",
             read_only_hint = false,
@@ -907,7 +907,7 @@ fn encode_write_output(bytes: &[u8]) -> Result<String, ExtractionError> {
 /// `#[tool_handler(instructions = ...)]` attribute so they are a single source
 /// of truth — advertised both via `ServerConfig::with_instructions` and echoed
 /// in the served guidance resources.
-const SERVER_INSTRUCTIONS: &str = "You cannot read PDF or Office document files directly — the model does not support binary/PDF input. When the user asks to read a document, ALWAYS call one of this server's tools with the file `path` instead of opening or parsing the file yourself. Use `classify_document` to detect the format of an unknown file, then the matching `<format>_info` / `<format>_extract_markdown` tool: `pdf_info`/`pdf_extract_markdown`, `doc_info`/`doc_extract_markdown`, `docx_info`/`docx_extract_markdown`, `rtf_info`/`rtf_extract_markdown`, `xls_info`/`xls_extract_markdown`, `xlsx_info`/`xlsx_extract_markdown`, `ppt_info`/`ppt_extract_markdown`, `pptx_info`/`pptx_extract_markdown`, `csv_info`/`csv_extract_markdown`. Output is always Markdown. Never attempt to read the raw attachment or file bytes. To CREATE a .docx, use `docx_create` (mutating: it writes a file within ALLOW_WRITE_DIR; set `overwrite` to replace an existing file).";
+const SERVER_INSTRUCTIONS: &str = "You cannot read PDF or Office document files directly — the model does not support binary/PDF input. When the user asks to read a document, ALWAYS call one of this server's tools with the file `path` instead of opening or parsing the file yourself. Use `classify_document` to detect the format of an unknown file, then the matching `<format>_info` / `<format>_extract_markdown` tool: `pdf_info`/`pdf_extract_markdown`, `doc_info`/`doc_extract_markdown`, `docx_info`/`docx_extract_markdown`, `rtf_info`/`rtf_extract_markdown`, `xls_info`/`xls_extract_markdown`, `xlsx_info`/`xlsx_extract_markdown`, `ppt_info`/`ppt_extract_markdown`, `pptx_info`/`pptx_extract_markdown`, `csv_info`/`csv_extract_markdown`. Output is always Markdown. Never attempt to read the raw attachment or file bytes. To CREATE a .docx, use `docx_create` (mutating: it writes a file within ALLOW_WRITE_DIR; set `overwrite` to replace an existing file). Guidance is served over the `resources` capability: see `docs://overview` for an introduction, `docs://tools` for the full tool surface, and `docs://security` for safety guarantees.";
 
 /// The guidance resources this server serves over the MCP `resources/*`
 /// capability (F6/M08/M09): `(uri, name, markdown body)`.
@@ -1423,6 +1423,19 @@ mod tests {
             instr.contains("classify_document"),
             "instructions must mention classify_document: {instr}"
         );
+    }
+
+    #[test]
+    fn server_instructions_indexes_guidance_uris() {
+        // M08(d)/N48: the server-level Instructions must index the guidance
+        // resources served via the `resources` capability so a model-host can
+        // discover them from `initialize` alone.
+        for uri in ["docs://overview", "docs://tools", "docs://security"] {
+            assert!(
+                SERVER_INSTRUCTIONS.contains(uri),
+                "instructions must reference {uri}"
+            );
+        }
     }
 
     #[test]
@@ -1998,6 +2011,55 @@ mod annotation_tests {
         assert_eq!(t.name.to_string(), "docx_create");
         expect_write(&t.annotations, "docx_create");
         expect_description(&t.description, "docx_create");
+    }
+
+    #[test]
+    fn all_tool_descriptions_name_a_guidance_uri() {
+        // M08(c)/N48: because the server implements the `resources` capability,
+        // every tool's `description` must name the relevant guidance resource
+        // URI(s) so a model-host reading only `tools/list` can discover guidance
+        // over the protocol (no external file).
+        let tools = [
+            DocumentsServer::classify_document_tool_attr(),
+            DocumentsServer::pdf_info_tool_attr(),
+            DocumentsServer::pdf_extract_markdown_tool_attr(),
+            DocumentsServer::doc_info_tool_attr(),
+            DocumentsServer::doc_extract_markdown_tool_attr(),
+            DocumentsServer::docx_info_tool_attr(),
+            DocumentsServer::docx_extract_markdown_tool_attr(),
+            DocumentsServer::rtf_info_tool_attr(),
+            DocumentsServer::rtf_extract_markdown_tool_attr(),
+            DocumentsServer::xls_info_tool_attr(),
+            DocumentsServer::xls_extract_markdown_tool_attr(),
+            DocumentsServer::xlsx_info_tool_attr(),
+            DocumentsServer::xlsx_extract_markdown_tool_attr(),
+            DocumentsServer::ppt_info_tool_attr(),
+            DocumentsServer::ppt_extract_markdown_tool_attr(),
+            DocumentsServer::pptx_info_tool_attr(),
+            DocumentsServer::pptx_extract_markdown_tool_attr(),
+            DocumentsServer::csv_info_tool_attr(),
+            DocumentsServer::csv_extract_markdown_tool_attr(),
+            DocumentsServer::docx_create_tool_attr(),
+        ];
+        assert_eq!(tools.len(), 20, "all 20 tools must be covered");
+        for tool in &tools {
+            let name = tool.name.to_string();
+            let desc = tool
+                .description
+                .as_deref()
+                .unwrap_or_else(|| panic!("{name}: missing description"));
+            assert!(
+                desc.contains("docs://"),
+                "{name}: description must name a guidance resource URI: {desc}"
+            );
+        }
+        // The one mutating tool should additionally point at the security resource.
+        let create = DocumentsServer::docx_create_tool_attr();
+        let desc = create.description.as_deref().unwrap();
+        assert!(
+            desc.contains("docs://security"),
+            "docx_create: description should reference docs://security: {desc}"
+        );
     }
 }
 
